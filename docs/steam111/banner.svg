@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 254" width="1200" height="254" role="img" aria-labelledby="title desc">
+  <title id="title">Fallout 4 RT · Steam 1.11.240</title>
+  <desc id="desc">A golden sun over a blue wireframe landscape. A ray reflects off the surface toward the horizon.</desc>
+  <defs>
+    <linearGradient id="sky" x2="1" y2=".28">
+      <stop stop-color="#071722"/><stop offset=".64" stop-color="#103744"/><stop offset="1" stop-color="#195160"/>
+    </linearGradient>
+    <linearGradient id="sun" x2="0" y2="1">
+      <stop stop-color="#ffe8a1"/><stop offset="1" stop-color="#ff9456"/>
+    </linearGradient>
+    <radialGradient id="light">
+      <stop stop-color="#ffd583" stop-opacity=".23"/><stop offset="1" stop-color="#f99b48" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r=".8" fill="#a4f2e6" opacity=".25"/>
+    </pattern>
+  </defs>
+  <rect width="1200" height="254" fill="url(#sky)"/>
+  <rect width="640" height="254" x="560" fill="url(#dots)"/>
+  <circle cx="963" cy="131" r="207" fill="url(#light)"/>
+  <circle cx="963" cy="131" r="93" fill="url(#sun)"/>
+  <circle cx="963" cy="131" r="110" fill="none" stroke="#ffdb88" opacity=".5"/>
+  <path fill="#296272" d="M508 229L674 142L716 153L782 113L868 165L928 127L972 140L1076 75L1200 136V254H508Z"/>
+  <path fill="#123844" stroke="#44848a" d="M486 254L655 195L717 198L819 139L896 171L957 156L993 169L1110 117L1205 155V259H486Z"/>
+  <g stroke="#56aaa5" stroke-width="1.2" stroke-linejoin="round">
+    <path fill="#0b222e" d="M462 259L610 215L692 204L766 158L821 187L898 208L1011 179L1115 139L1208 168V259Z"/>
+    <path fill="none" opacity=".65" d="M537 257L650 225L743 212L819 227L898 208L985 222L1070 204L1158 181L1200 190M610 215L650 225L692 204L743 212L766 158L819 227L821 187L743 212L694 254M650 225L615 254M819 227L800 254M898 254V208L1070 204L1115 139L1158 181L1200 231M1011 179L985 222L1037 254M1011 179L1070 204L1148 254M1158 181L1148 254M1070 204L1037 254"/>
+  </g>
+  <path d="M607 -6L898 208L1206 11" stroke="#ffc961" stroke-width="2.5" fill="none"/>
+  <path d="M742 102L754 102L750 91M1065 91L1078 93L1074 106" stroke="#ffc961" stroke-width="2.5" fill="none"/>
+  <circle cx="898" cy="208" r="7" fill="#ffda7c"/><circle cx="898" cy="208" r="13" fill="none" stroke="#ffda7c"/>
+  <g font-family="Segoe UI,DejaVu Sans,Arial,sans-serif">
+    <text x="54" y="59" fill="#79ded0" font-weight="600" font-size="15" letter-spacing="3">STEAM  /  1.11.240.0</text>
+    <text x="49" y="145" font-size="80" letter-spacing="-3" fill="#f5f5e9" font-weight="700">Fallout 4 <tspan fill="#ffd37d">RT</tspan></text>
+    <text x="55" y="197" fill="#b7d8dc" font-size="21">Direct3D 12  ·  Ray tracing  ·  DLSS</text>
+  </g>
+</svg>

@@ -1,233 +1,90 @@
-# Fallout 4 (PC 1.10.163) on Direct3D 12 with ray tracing
+![Fallout 4 RT for Steam 1.11.240.0 — Direct3D 12, ray tracing and DLSS](docs/steam111/banner.svg)
 
-[![Fallout 4: original vs ray traced, side by side](https://img.youtube.com/vi/2eub1NyrI6o/maxresdefault.jpg)](https://www.youtube.com/watch?v=2eub1NyrI6o)
+**Experimental Windows x64 port**  ·  [Build](#build)  ·  [Install](#install)  ·  [Verify](#verify)  ·  [Remove](#remove)  ·  [Test results](docs/steam111/testing.md)
 
+Run [theSchizz92’s Fallout4-RT renderer](https://github.com/theSchizz92/Fallout4-RT) with the **Steam 1.11.240.0** executable. Launch Fallout 4 normally through Steam. A small audio proxy forwards audio calls to Windows and connects the renderer at startup. The original executable stays on disk. No downgrade, replacement game executable or F4SE is required.
 
-*Version 1.0 (left) and Version 1.2 with RT corrections, streaming improvements, and volumetrics (right), same walk, 4K. Click to watch.*
+The renderer adds ray-traced sun and lamp shadows, indirect lighting, sun shafts, GGX highlights and DLSS Ray Reconstruction. This branch adapts camera data, HDR, motion vectors, display scaling, timing, loading and visibility for the newer game.
 
-This tree is the [f4_decomp](https://github.com/momusdigital/f4_decomp) decompilation of Fallout 4 (at its commit
-`00cee10bb6d00c76f442f3a86f49d6588ce77835`) with a new renderer back end. The game's Direct3D 11 calls are carried
-out in Direct3D 12 by a module of our own (`f4rhi.dll`, source in `rhi\`), and on top of that:
-
-- ray-traced sun shadows, lamp shadows, one bounce of indirect light and sun shafts (DXR 1.1 ray queries); metal
-  reflections, which are off by default;
-- DLSS Super Resolution with Ray Reconstruction, or AMD FSR or Intel XeSS in its place; NVIDIA Reflex, HDR10 output;
-- GGX highlights in the deferred lights;
-- work against hitches: pooled video memory and acceleration structures, scene work off the main thread, a pipeline
-  cache, shorter loads;
-- fixes for running above 60 frames a second and under a render scale (timer, loading screens, Pip-Boy, pause menu,
-  VATS, sun glare);
-- our settings as rows in the game's own Settings > Display menu.
-
-## Versions
-
-| Branch | What it is |
-|---|---|
-| [`f4rhi-1.2`](https://github.com/theSchizz92/Fallout4-RT/tree/f4rhi-1.2) | **the current version, this page.** [Release notes](docs/release/RELEASE_NOTES_1.2.md) |
-| [`f4rhi-1.0`](https://github.com/theSchizz92/Fallout4-RT/tree/f4rhi-1.0) | the first version, kept as it was |
-
-### New in 1.2
-
-- **More even frames.** The slowest frames of the test walk are clearly shorter; the ray scene's work left the main thread.
-- **AMD FSR and Intel XeSS** beside DLSS, for graphics cards of every maker.
-- **Colours as in the original game.** Yellow no longer turns orange in the shade, red no longer goes deep.
-- **Sunbeams in a thin ground fog**, without noise or flicker. One row switches back to the clear air of 1.0.
-- Shadows that blinked no longer do (turrets, large buildings behind the camera), and the main menu fills the screen.
-
-The [release notes](docs/release/RELEASE_NOTES_1.2.md) have the full list, and every row of the Display menu.
-
-### How fast it is
-
-One recorded walk of 81 seconds through downtown Boston at noon (Bunker Hill to Goodneighbor), played back three times on
-the same PC: RTX 5090, Ryzen 7 9800X3D, 3840 x 2160, the same game settings, filmed, no frame generation.
-
-| | Original renderer | 1.0 | 1.2 |
-|---|---|---|---|
-| Average frame | 14.5 ms (69 fps) | 7.5 ms (133 fps) | 7.4 ms (136 fps) |
-| Average of the slowest 1 % | 42.2 ms (24 fps) | 12.4 ms (81 fps) | 10.4 ms (96 fps) |
-| Longest frame | 45.7 ms | 20.3 ms | 15.0 ms |
-| Frames over 15 ms | 1,108 of 5,603 | 12 of 10,816 | 0 of 11,009 |
-
-One run each. This is what a player gets, not equal work: the original draws all 3840 x 2160 pixels with its own
-anti-aliasing and vertical sync; ours draws 2560 x 1440 and DLSS (Quality) makes the 4K picture from it. A different PC
-will give different figures: see the [system requirements](docs/port/system_requirements.md).
-
-## Questions that come up
-
-- **Is there a download?** No. This is source code. You build it yourself, from your own copy of the game ("Build" below).
-- **Does it run on AMD or Intel cards?** It is meant to, but nobody has reported a run yet. Ray tracing needs DirectX
-  Raytracing 1.1 (Radeon RX 6000 or newer, Intel Arc). FSR and XeSS stand in for DLSS since 1.2; they were tried on an
-  NVIDIA card only. Reports are welcome as an issue, with `f4rhi.log`; read the log first, it contains folder names.
-- **Do mods work?** Ordinary ones (models, textures, plugins) load as before; only a few have been tried. Script extenders and
-  plugins that rely on addresses inside the executable are not expected to work, because the executable is rebuilt.
-
-## About this tree
-
-[`docs/port/CHANGES.md`](docs/port/CHANGES.md) describes every change: what, how and why. The
-[release notes](docs/release/RELEASE_NOTES_1.2.md) are the short form: how to install, the Display rows, known issues, how to
-go back.
-
-**Source only.** There are no game files, no executables, no shader bytecode and no third-party SDK files here. You
-need your own copy of the game, and you build your own executable from it. Read upstream's README
-([`README_f4_decomp.md`](README_f4_decomp.md)) first: everything it says about what the decompilation is, and is not,
-applies here too. Read [`LICENSE-f4rhi.md`](LICENSE-f4rhi.md) for what is licensed and what is not.
-
-**State.** Developed and measured on one machine (RTX 5090, 3840 x 2160, Windows 11). The fallbacks for other
-hardware described below are in the code but have not been run on such hardware.
-
-## What changed against f4_decomp
-
-| Part | What |
-|---|---|
-| `rhi\` | the renderer module and its offline tests (new) |
-| `devtools\` | build, test and shader tools (new) |
-| `docs\` | the write-up and the design documents (new) |
-| `include\f4rhi_*.h` | small headers the game side uses to reach the module (new) |
-| `src\` | files of the game edited: each edit looks an export of `f4rhi.dll` up and does what the game did when the module or the export is missing |
-| `build\units\` | unit lists: the addresses of the names those edits refer to |
-| `README.md`, `LICENSE-f4rhi.md`, `.gitignore` | ours; upstream's README is `README_f4_decomp.md`, upstream's `LICENSE` is untouched |
-| `.github\workflows\match.yml` | removed: upstream's automatic check that a change alters no function of the game. This project alters some on purpose, so the check could only fail here |
-
-With `f4rhi.dll` deleted from the game folder, the rebuilt executable is the game as it was, on Direct3D 11. The same
-changes without the upstream source can be made as a change set (`devtools\make_patchset.ps1`; its `MANIFEST.txt`
-lists every path).
-
-## What you need
-
-Nothing in this list is supplied here; each is obtained from its owner under its own licence.
-
-| What | Where from | Where it goes |
-|---|---|---|
-| **Fallout 4 for PC**, legally owned, and its **1.10.163 executable with plain code** | your own copy, as upstream's README describes. This repository does not supply the executable, any part of it, or any way to produce it. | the image is read by the build (`-Image`); it is never changed |
-| **Windows 10 or 11, 64-bit**; a graphics card with DXR 1.1 for ray tracing; an NVIDIA RTX card for DLSS, Ray Reconstruction and Reflex. Minimum and recommended systems: [`docs/port/system_requirements.md`](docs/port/system_requirements.md) | | |
-| **Visual Studio 2022** with the C++ x64 tools and a Windows SDK that has `dxc.exe` and `fxc.exe` | Microsoft | installed |
-| **Python 3.10+**, **7-Zip**, **Git** | | on the path |
-| **Visual C++ 2012 Update 5** (and 2010, 2008, 2005 for a few files) | Microsoft's own packages, unpacked by upstream's `tools\get_vs2012.py` and its siblings | anywhere; set `F4_MSVC_ROOT`, `F4_MSVC2010_ROOT`, `F4_MSVC2008_ROOT`, `F4_MSVC2005_ROOT` |
-| **f4_decomp_exe** at commit `c0adbd16c1ca681fd4d9cc7bfd938c6441591c36` (builds the executable; a separate project under its own terms) | `git clone https://github.com/momusdigital/f4_decomp_exe f4_decomp_exe-main` in the root of this tree, then `git -C f4_decomp_exe-main checkout c0adbd16c1ca681fd4d9cc7bfd938c6441591c36` | `f4_decomp_exe-main\` (ignored by git here; its `decomp` submodule is not needed) |
-| **NVIDIA DLSS SDK**: headers and the `nvsdk_ngx` library for the build; `nvngx_dlss.dll` and `nvngx_dlssd.dll` to run | NVIDIA (github.com/NVIDIA/DLSS), under the DLSS SDK licence | SDK folder: `rhi\build.ps1 -Dlss <folder>`; the two DLLs: beside `Fallout4.exe` |
-| **FidelityFX SDK 2.4.0** (optional, for FSR): headers for the build; `amd_fidelityfx_loader_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` to run | AMD (github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK), under its licence | SDK folder: `rhi\build.ps1 -Fsr <folder>\Kits\FidelityFX`; the two DLLs (in `signedbin`): beside `Fallout4.exe` |
-| **XeSS SDK 3.0.2** (optional): headers for the build; `libxess.dll` to run | Intel (github.com/intel/xess), under its licence | SDK folder: `rhi\build.ps1 -Xess <folder>`; the DLL (in `bin`): beside `Fallout4.exe` |
-| **NvAPI** (optional, for Reflex) | NVIDIA (github.com/NVIDIA/nvapi) | `rhi\build.ps1 -Nvapi <folder>`. Without it the module builds and reports Reflex unavailable. |
-| **NRD** and **MathLib** (optional; an alternative denoiser that is off by default) | NVIDIA (github.com/NVIDIA-RTX) | `rhi\build.ps1 -Nrd -NrdSdk <folder> -NrdLib <folder>`; `rhi\rt\nrd\prepare.ps1` says how |
-| **Direct3D 12 Agility SDK** | **not needed.** The renderer uses nothing newer than DXR 1.1, which Windows' own Direct3D 12 has. `devtools\add_d3d12_exports.py` exists only to load the debug layer from `<game folder>\D3D12\` on a development machine; do not run it on an executable you play with. | - |
-
-RTXDI is not used by the build (the ReSTIR pass here is our own code).
+> [!IMPORTANT]
+> **Source only.** You need your own Steam installation. Build the shader package locally and keep it private. This port has had short playtests on one RTX 4090. Back up your preferences and saves before trying it. Other game builds, mod lists, frame generation and non-NVIDIA GPUs are untested here.
 
 ## Build
 
-All commands from the root of the tree, in PowerShell. Several scripts have defaults that are the paths of the
-machine they were written on; pass the parameters shown. Windows does not run scripts unless told to. This allows them in the
-PowerShell window you type it in, and nowhere else:
+Use **PowerShell 7 on Windows** with Git, Python 3.10+, Visual Studio 2022 C++ x64 tools and a Windows SDK with `fxc`, `dxc` and `dxil.dll`. The tested SDK was 10.0.26100.0. Use a GPU with DXR 1.1 and DLSS Ray Reconstruction for the tested configuration.
+
+1. Download [SafetyHook v0.9.0](https://github.com/cursey/safetyhook/releases/tag/v0.9.0) and extract its amalgamated archive. Point `-SafetyHook` at the directory containing `safetyhook.cpp`, `safetyhook.hpp`, `Zydis.c` and `Zydis.h`.
+2. Get the [NVIDIA DLSS SDK v310.9.16](https://github.com/NVIDIA/DLSS/tree/v310.9.16) with its Windows x64 release libraries. The [NVAPI SDK](https://github.com/NVIDIA/nvapi/tree/51e5aae4bc40c3ccd3fb7d4dfd94256e7bfc496e) enables Reflex. Omit `-Nvapi` to build without it.
+3. Clone the renderer and tools. This sparse checkout skips the large inherited game source tree.
 
 ```powershell
-Set-ExecutionPolicy -Scope Process Bypass
+git clone --depth 1 --filter=blob:none --sparse -b steam-1.11.240 https://github.com/jakeypiez/Fallout4-RT.git
+Set-Location Fallout4-RT
+git sparse-checkout set rhi devtools include docs
 ```
 
-1. **The module.**
+Edit the paths below for your installation. Choose a work directory outside the repository and game.
 
-   ```powershell
-   .\rhi\build.ps1 -Dlss <DLSS SDK folder> -Nvapi <NvAPI folder>     # -> rhi\out\f4rhi.dll
-   ```
+```powershell
+$game = 'D:\SteamLibrary\steamapps\common\Fallout 4'
+$build = @{
+    Game       = $game
+    Work       = 'D:\Builds\FO4-RT'
+    SafetyHook = 'D:\SDK\safetyhook\amalgamated-dist'
+    Dlss       = 'D:\SDK\DLSS'
+    Nvapi      = 'D:\SDK\nvapi'
+    Jobs       = 12
+}
+.\rhi\steam111\build.ps1 @build
+```
 
-   Add `-Fsr <folder>\Kits\FidelityFX` and `-Xess <folder>` for AMD's and Intel's upscalers. The GGX step inside it
-   (`rhi\lighting\make_table.ps1`) compiles our replacement shaders with `fxc` and needs no game files.
-
-2. **The executable.**
-
-   ```powershell
-   powershell -File devtools\build_custom.ps1 -Image <your plain-code Fallout4.exe> -Worktree <a scratch folder that does not exist yet> -Base 00cee10bb6d00c76f442f3a86f49d6588ce77835
-   ```
-
-   `-Base` names the unedited upstream source the edits are measured against (in this tree: the upstream commit that our
-   commits stand on). The scratch folder is reset and cleaned by the script every time: never point it at a folder with
-   work in it. The result is `f4_decomp_exe-main\.local\Fallout4_custom.exe`. It contains the game's code: **never share it.**
-
-3. **Optional: the DXIL shader package** (the game's shaders rebuilt with `dxc`, and the water; without it the game's own
-   shaders are used and nothing else changes). One command, described in
-   [`devtools/shaders/README.md`](devtools/shaders/README.md). Its output is made from your game data and stays on your machine.
-
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File devtools\shaders\build_package.ps1 -Game "<your Fallout 4 folder>" -Work "<a new folder outside this tree>"
-   ```
-
-4. **Optional, after installing: the grass file** for the Display row "Grass distance" (without it the grass keeps the
-   game's own distance and nothing else changes). Close the game and run, once:
-
-   ```powershell
-   powershell -File devtools\build_grass.ps1 -Folder <your Fallout 4 folder>
-   ```
-
-   It opens the game in the background, visits the whole Commonwealth, writes `f4rhi_grass.bin` beside the executable
-   and closes the game: about 10 minutes, several hundred MB at most. It loads no save and makes none. One file serves
-   every distance in the menu; make it again only after installing a mod that changes grass or landscape. It is made
-   from your game data: do not share it.
+The [build script](rhi/steam111/build.ps1) checks the executable SHA-256, builds the proxy and renderer, and verifies the local shader package. It stages seven files under `$build.Work\dist`. It leaves the game directory alone.
 
 ## Install
 
-**There is nothing to download here.** The files below are the ones you made in "Build" or got from their owner; none of
-them is in this repository. Keep a copy of the original `Fallout4.exe`, then copy into your Fallout 4 folder:
+1. Close Fallout 4 and its launcher. Back up `Fallout4Prefs.ini` under `Documents\My Games\Fallout4` and any files that already match the names below. If another mod owns `X3DAudio1_7.dll`, stop here. The proxy does not chain other loaders.
+2. Copy the following files from `dist` beside `Fallout4.exe`. If you have a custom `f4rhi.ini`, merge the settings manually.
 
-| File | Where you have it from |
-|---|---|
-| `Fallout4.exe` | **not supplied: you build it yourself, from your own copy of the game** (build step 2). It is your `f4_decomp_exe-main\.local\Fallout4_custom.exe`, renamed. It contains the game's code: never pass it on, and do not take one from anybody else |
-| `f4rhi.dll` | you build it (build step 1): `rhi\out\` |
-| `nvngx_dlss.dll`, `nvngx_dlssd.dll` | the DLSS SDK (NVIDIA cards) |
-| `amd_fidelityfx_loader_dx12.dll`, `amd_fidelityfx_upscaler_dx12.dll` | the FidelityFX SDK, for FSR (any card) |
-| `libxess.dll` | the XeSS SDK, for XeSS (any card with shader model 6.4) |
-| `f4rhi_shaders.bin` | build step 3, if you made it |
-| `f4rhi_grass.bin` | build step 4 writes it there |
+| File | Purpose |
+| --- | --- |
+| `X3DAudio1_7.dll` | Version-specific loader and audio forwarding |
+| `f4rhi.dll` | Direct3D 12 renderer |
+| `f4rhi_shaders.bin` | Shader package built from your local archive |
+| `nvngx_dlss.dll`, `nvngx_dlssd.dll`, `nvngx_dlssg.dll` | NVIDIA runtime libraries. Frame generation stays off by default. |
+| `f4rhi.ini` | 120 FPS cap. Lower `F4RHI_FPSCAP` if needed. |
 
-To go back: put the original `Fallout4.exe` back and delete `f4rhi.dll`. Coming from 1.0: "Coming from 1.0" in the
-[release notes](docs/release/RELEASE_NOTES_1.2.md).
+3. In the existing `[Display]` section of `Fallout4Prefs.ini`, set these values. **Replace the example width and height with your desktop’s physical pixel dimensions.** This matters on displays with Windows scaling.
 
-## Run and settings
+```ini
+[Display]
+bComputeShaderDeferredTiledLighting=0
+sAntiAliasing=TAA
+bBorderless=1
+bFull Screen=0
+iSize W=2560
+iSize H=1440
+iPresentInterval=0
+```
 
-Start the game as usual (the launcher or `Fallout4.exe`). Nothing has to be set: the module starts in its play
-configuration (native Direct3D 12, ray-traced shadows and lights, DLSS quality with Ray Reconstruction, HDR where the
-display has it on, Reflex). Ray-traced reflections are off; the Display row "Reflections" switches them on.
+4. Start the game through Steam and choose **Play**. The launcher’s Options screen can overwrite your preferences. Allow extra time for the first load.
 
-- **Settings > Display** in the game shows our rows, the most noticeable first. Rows marked "(restart)" take effect at the
-  next start. Choices are saved in `f4rhi.ini` beside `f4rhi.dll`; delete the file to return to the defaults.
-- Every setting is also an environment variable of the same name (`F4RHI_DLSS=balanced`), which wins over the file.
-  [`docs/port/release_defaults.md`](docs/port/release_defaults.md) lists the defaults;
-  [`docs/port/integration_switches.md`](docs/port/integration_switches.md) and section 4 of
-  [`docs/port/CHANGES.md`](docs/port/CHANGES.md) list every switch.
-- `F4RHI_DEFAULTS=0` starts with everything off; `F4RHI_MODE=dx11` runs the original renderer through the module.
-- The first run compiles pipelines as things are first seen and stutters for it; they are kept in
-  `f4rhi_pipelines.bin*` beside the executable for the next run.
-- Set the game itself to borderless at your display's resolution.
+## Verify
 
-## When something is wrong
+Enter the world, stay there for at least 30 seconds and exit normally. From the repository root, run the following with the same `$game` path.
 
-`f4rhi.log` beside `f4rhi.dll` is written anew at every start. Its first lines say which mode, adapter and options
-are in effect, and every fallback says why in a sentence:
+```powershell
+.\rhi\steam111\check.ps1 -Game $game -RequireWorld -RequireExit
+```
 
-| Machine | What happens |
-|---|---|
-| No Direct3D 12 | one message box (shown once), then the original Direct3D 11 renderer; `native mode failed` in the log |
-| Direct3D 12 without DXR 1.1 | the game's own shadows and lights; the log says the ray view could not be made |
-| No DLSS (not an NVIDIA card, or the DLL missing) | XeSS on an Intel card, FSR on any other, if its file is there; otherwise full resolution with the game's own anti-aliasing; `upscaler: ...`, `DLSS: ...` |
-| No Ray Reconstruction DLL | DLSS Super Resolution with our own denoisers |
-| Display without HDR, or HDR off in Windows | SDR; `HDR output: off: ...` |
+The checker reads the latest `f4rt_111.log` and `f4rhi.log`. It expects the shipped profile. Custom settings that disable visibility workers, ray tracing or DLSS can change the expected results. [See troubleshooting and recorded tests](docs/steam111/testing.md).
 
-Only a person can check the Pip-Boy, VATS, the pause menu, scopes and workbenches; no test of ours sends input to the
-game. Section 5 of [`docs/port/CHANGES.md`](docs/port/CHANGES.md) lists what is known and open.
+## Remove
 
-## Tests
+Close the game. Move **only this port’s** `X3DAudio1_7.dll` out of the game folder to disable the loader. Restore the display preferences you backed up. For a full removal, move the other files you installed out of the game folder and restore any files they replaced. Leave the Windows system audio DLL alone.
 
-Offline, without the game: `rhi\test_native.ps1` (the Direct3D 11 layer), `rhi\rt\test\build.ps1 -Run` (the
-ray-traced passes), `rhi\rt\test\build_rr.ps1 -Run` (Ray Reconstruction), and one script per feature folder. Several
-need an NVIDIA card; some need files made from your game data in `.local\`.
+## Project map and credits
 
-## Licence
-
-- Our work (`rhi\`, `devtools\`, `docs\`, `include\f4rhi_*.h`, our edits): MIT, [`LICENSE-f4rhi.md`](LICENSE-f4rhi.md). Read
-  its NOTICE.
-- The f4_decomp source and tools: CC0 1.0 ([`LICENSE`](LICENSE)), as upstream states and with the limits upstream states: CC0
-  grants no rights in Fallout 4, its code, its data, the libraries linked into it, or any trademark.
-- `third_party\zlib-1.2.7`: the zlib licence.
-- The SDKs of NVIDIA, AMD and Intel, Microsoft's compilers and SDKs, f4_decomp_exe: not included; theirs.
-
-Fallout, Fallout 4, Bethesda and ZeniMax are trademarks of ZeniMax Media Inc. This project is not affiliated with or
-endorsed by them. Takedown requests for the decompiled source go to upstream's contact in `README_f4_decomp.md`; for
-what this project added, open an issue on the repository this tree is published in.
+- [Steam loader and runtime hooks](rhi/steam111) · [Address table](rhi/f4_addrs.h) · [Shader tools](devtools/shaders) · [Renderer](rhi)
+- [theSchizz92/Fallout4-RT](https://github.com/theSchizz92/Fallout4-RT) provides the renderer and tools. The original [1.10.163 instructions](https://github.com/jakeypiez/Fallout4-RT/blob/f4rhi-1.2/README.md) are preserved on `f4rhi-1.2`.
+- The upstream tree is based on [momusdigital/f4_decomp](https://github.com/momusdigital/f4_decomp). See [its original README](README_f4_decomp.md) and the [scope of the renderer’s MIT license](LICENSE-f4rhi.md).
+- [SafetyHook](https://github.com/cursey/safetyhook), [Zydis](https://github.com/zyantific/zydis) and NVIDIA SDKs retain their own licenses. This is an unofficial community project.

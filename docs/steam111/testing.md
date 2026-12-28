@@ -1,0 +1,48 @@
+# Steam 1.11.240.0 test notes
+
+[Install and build](../../README.md) · [Session checker](../../rhi/steam111/check.ps1) · [Display options harness](../../rhi/options/test/run.ps1)
+
+## Scope
+
+The reference setup used Windows x64, an RTX 4090, HDR10, DLSS Quality with Ray Reconstruction, Reflex, a 120 FPS cap and borderless output at the desktop’s physical resolution. Frame generation was off. The short tests used a new world entered from the main menu with console commands. No existing save was loaded.
+
+| Check | Observation |
+| --- | --- |
+| Executable | Steam 1.11.240.0, SHA-256 `FDCEF37AC1230AF6D0B0050EB2142B139EF3A867B37B9211FB6EDFCC646072F8` |
+| Shader build | 2,016 packaged entries, including six water shaders with ray queries. Two clean builds produced identical packages. |
+| Startup | 75 successful inline and mid-function hooks, plus the device creation binding. Native Direct3D 12 and HDR10 enabled. |
+| Traversal | Sanctuary → Museum of Freedom → Valentine Detective Agency → Sanctuary. All three loading holds completed with the scene ready. |
+| Rendering | The last periodic Ray Reconstruction report on the fork build showed 4,830 frames and zero failures. This counts evaluated frames, not frame rate. |
+| Streaming and timing | Six visibility tiles, four texture helpers and fractional script time carried between updates. |
+| Interface | Opened and closed the pause menu. The separate display-options test passed for 39 rows. |
+| Validation | The build rejected a different executable. The checker rejected test logs with a missing hook, a failed Ray Reconstruction frame or a missing swap-chain release. |
+
+This is a smoke test on one system. It does not establish long-session stability, quest progression, save compatibility or support for mod managers and other renderers. Some shutdowns took around 30 seconds after the quit command. Wait for the process to exit before relaunching or replacing any files.
+
+## Repeat the checks
+
+From the repository root, set `$game` to your installation directory. Run the options test after building.
+
+```powershell
+.\rhi\options\test\run.ps1 -Out "$env:TEMP\fo4rt-options" -Dll "$game\f4rhi.dll"
+```
+
+For an optional repeat of the traversal, use a disposable session. Open the console from the main menu, enter `coc SanctuaryExt` and wait for the scene to settle. Turn the camera, then enter `coc ConcordMuseum01`, `coc DmndValentines01` and `coc SanctuaryExt` separately. Let each interior finish loading. Toggle pause twice and quit normally. Run the checker before the next launch replaces the logs.
+
+```powershell
+.\rhi\steam111\check.ps1 -Game $game -RequireWorld -RequireExit
+```
+
+The default check covers startup. `-RequireWorld` looks for visibility, texture decompression and a Ray Reconstruction report. `-RequireExit` looks for swap-chain release. Check the process exit code separately when running automated tests.
+
+## Troubleshooting
+
+| Symptom | Action |
+| --- | --- |
+| Game version or shader archive rejected | Confirm the Steam build and restore its original shader archive. Use a new work folder after changing game or SDK versions. |
+| No new `f4rt_111.log` | Confirm the proxy sits beside the executable, the version matches and no competing loader occupies the same file. |
+| `SIG MISMATCH` or `FAILED` | Disable the proxy, check for game updates and overlapping mods, then retry on the tested build. |
+| Doubled menu or cropped output | Match `iSize W` and `iSize H` to the physical desktop, use borderless mode and check the `Physical pixels` line in the proxy log. |
+| No Ray Reconstruction statistics | Enter an exterior, wait at least 30 seconds and check the NVIDIA runtime files, driver and DLSS settings. The title screen alone is insufficient. |
+
+When sharing a problem, include the game build, GPU, driver, relevant settings and a short redacted log excerpt. Keep full logs, crash dumps, game archives, extracted shaders and saves private.
