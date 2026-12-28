@@ -50,6 +50,11 @@ $fxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\fxc.exe
 if (-not $fxc) { throw 'fxc.exe not found in the Windows SDK' }
 $originals = @{}
 foreach ($line in Get-Content $originalsFile) { if ($line -and -not $line.StartsWith('#')) { $f = $line -split "`t"; $originals[$f[0]] = $f } }
+$originals111File = Join-Path $lighting 'ggx_originals_111.tsv'
+$originals111 = @{}
+if (Test-Path $originals111File) {
+    foreach ($line in Get-Content $originals111File) { if ($line -and -not $line.StartsWith('#')) { $f = $line -split "`t"; $originals111[$f[0]] = $f } }
+}
 $variants = Read-Variants
 
 function Build-Set([string]$tag, [string[]]$more) {
@@ -65,9 +70,26 @@ function Build-Set([string]$tag, [string[]]$more) {
         & $fxc.FullName /nologo /T "$($v.Stage)_5_0" /E main /O3 @d /Fo $cso (Join-Path $lighting $v.Source) | Out-Null
         if ($LASTEXITCODE) { throw "fxc failed: $($v.Name) [$tag]" }
         $bytes = [IO.File]::ReadAllBytes($cso)
+        $off = [uint32]$blob.Length
         $o = $originals[$v.Name]
-        $rows.Add([pscustomobject]@{ Hash = [Convert]::ToUInt64($o[4], 16); OriginalSize = [uint32]$o[5]; Compute = [uint32]($v.Stage -eq 'cs'); Offset = [uint32]$blob.Length; Size = [uint32]$bytes.Length; Name = $v.Name })
+        $rows.Add([pscustomobject]@{ Hash = [Convert]::ToUInt64($o[4], 16); OriginalSize = [uint32]$o[5]; Compute = [uint32]($v.Stage -eq 'cs'); Offset = $off; Size = [uint32]$bytes.Length; Name = $v.Name })
         $blob.Write($bytes, 0, $bytes.Length)
+        if ($originals111.ContainsKey($v.Name)) {
+            $o1 = $originals111[$v.Name]
+            if ($o1[4] -ne $o[4]) {
+                if ($v.Source -eq 'df_light.hlsl' -or $v.Source -eq 'df_composite.hlsl') {
+                    $cso111 = Join-Path $dir "$($v.Name)_111.cso"
+                    & $fxc.FullName /nologo /T "$($v.Stage)_5_0" /E main /O3 @d /DFO4_111=1 /Fo $cso111 (Join-Path $lighting $v.Source) | Out-Null
+                    if ($LASTEXITCODE) { throw "fxc 111 failed: $($v.Name) [$tag]" }
+                    $bytes111 = [IO.File]::ReadAllBytes($cso111)
+                    $off111 = [uint32]$blob.Length
+                    $rows.Add([pscustomobject]@{ Hash = [Convert]::ToUInt64($o1[4], 16); OriginalSize = [uint32]$o1[5]; Compute = [uint32]($v.Stage -eq 'cs'); Offset = $off111; Size = [uint32]$bytes111.Length; Name = $v.Name })
+                    $blob.Write($bytes111, 0, $bytes111.Length)
+                } else {
+                    $rows.Add([pscustomobject]@{ Hash = [Convert]::ToUInt64($o1[4], 16); OriginalSize = [uint32]$o1[5]; Compute = [uint32]($v.Stage -eq 'cs'); Offset = $off; Size = [uint32]$bytes.Length; Name = $v.Name })
+                }
+            }
+        }
     }
     $head = 12 + 64 * $rows.Count
     $pack = New-Object System.IO.MemoryStream

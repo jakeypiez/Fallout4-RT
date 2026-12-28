@@ -103,7 +103,7 @@ def main(argv):
             print(__doc__)
             return 2
     if not game:
-        raise SystemExit("--game is needed: the folder of your Fallout 4, version 1.10.163")
+        raise SystemExit("--game is needed: the folder of your Fallout 4, version 1.10.163 or Steam 1.11.240.0")
     out = safe_output(out)
     inventory = load_module("shader_inventory", os.path.join(os.path.dirname(HERE), "shader_inventory.py"))
     name, data = load_package(game)
@@ -111,6 +111,9 @@ def main(argv):
     if problem:
         raise SystemExit("package walk failed: " + problem)
     expected = inventory.expected_blocks()
+    if len(blocks) == len(expected) + 1 and hashlib.md5(data).hexdigest() == "83c71550525a5ca952ba711c06f48679":
+        # Steam 1.11.240.0 inserts one extra ImageSpace block before HDRTonemapBlendCinematic.
+        expected.insert(43, ("ImageSpace", "NextGenExtra43", "1.11.240 extra block"))
     if len(expected) != len(blocks):
         raise SystemExit("the package has %d blocks, the loader reads %d" % (len(blocks), len(expected)))
     os.makedirs(os.path.join(out, "blobs"), exist_ok=True)

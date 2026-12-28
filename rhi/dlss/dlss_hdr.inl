@@ -145,7 +145,7 @@ static int DlssHdrUpscale(void* rendererData, void* renderTargetManager, const f
     D3D11_TEXTURE2D_DESC in; a.color->GetDesc(&in);
     static float sign = 0; if (sign == 0) { char e[8]; sign = GetEnvironmentVariableA("F4RHI_DLSSJITTER", e, sizeof e) ? (float)atof(e) : 1.0f; if (sign == 0) sign = 1e-9f; }
     a.jitterX = offsets[0] * 0.5f * in.Width * sign; a.jitterY = -offsets[1] * 0.5f * in.Height * sign;   // as F4RHI_DlssGame
-    const float* ratio = reinterpret_cast<const float*>(static_cast<const char*>(renderTargetManager) + 0xf88);
+    const float* ratio = reinterpret_cast<const float*>(static_cast<const char*>(renderTargetManager) + f4addr::Get().rtmRatios);
     const bool scaled = ratio[0] > 0.3f && ratio[0] < 1 && ratio[1] > 0.3f && ratio[1] < 1;
     if (scaled) { a.renderWidth = (unsigned)floorf(in.Width * ratio[0]); a.renderHeight = (unsigned)floorf(in.Height * ratio[1]); }
     const UINT rw = a.renderWidth ? a.renderWidth : in.Width, rh = a.renderHeight ? a.renderHeight : in.Height;
@@ -186,20 +186,20 @@ extern "C" __declspec(dllexport) int __cdecl F4RHI_DlssHdr(int stage, void* rend
 {
     if (stage == 0) return DlssHdrUpscale(rendererData, renderTargetManager, offsets);
     if (!renderTargetManager) return 0;
-    char* mgr = static_cast<char*>(renderTargetManager); float* f = reinterpret_cast<float*>(mgr + 0xf88);   // current x, y, wanted x, y; +0xfa7: use the dynamic viewport
+    char* mgr = static_cast<char*>(renderTargetManager); float* f = reinterpret_cast<float*>(mgr + f4addr::Get().rtmRatios); const size_t dynVp = f4addr::Get().rtmDynVp;
     if (stage == 1) {
         if (!g_hdr.full || g_hdr.saved || !DlssHdrAsked()) return MenuScaleBegin(rendererData, mgr);   // F4RHI_MENUSCALE (dlss/menu_scale.inl): a pause frame under a render scale
-        memcpy(g_hdr.savedRatio, f, sizeof g_hdr.savedRatio); g_hdr.savedFlag = mgr[0xfa7];
+        memcpy(g_hdr.savedRatio, f, sizeof g_hdr.savedRatio); g_hdr.savedFlag = mgr[dynVp];
         if (offsets) { g_hdr.savedOffsets[0] = offsets[0]; g_hdr.savedOffsets[1] = offsets[1]; }
         g_hdr.saved = true; g_hdr.inside = true;
-        f[0] = f[1] = f[2] = f[3] = 1.0f; mgr[0xfa7] = 0;
+        f[0] = f[1] = f[2] = f[3] = 1.0f; mgr[dynVp] = 0;
         static const bool keepJitter = EnvIs("F4RHI_DLSS_HDR_KEEPJITTER", "1");
         if (offsets && !keepJitter) offsets[0] = offsets[1] = 0;   // what is drawn from here on is not anti-aliased over time
         return 1;
     }
     if (stage == 2) {
         if (!g_hdr.saved) { if (MenuScaleEnd(rendererData, mgr) || PostScaleRestore(mgr)) return 1; MenuScaleOutput(rendererData, mgr); return 0; }   // F4RHI_POSTSCALE (dlss/menu_scale.inl): the effects after DLSS were drawn at ratio 1
-        memcpy(f, g_hdr.savedRatio, sizeof g_hdr.savedRatio); mgr[0xfa7] = g_hdr.savedFlag;
+        memcpy(f, g_hdr.savedRatio, sizeof g_hdr.savedRatio); mgr[dynVp] = g_hdr.savedFlag;
         if (offsets) { offsets[0] = g_hdr.savedOffsets[0]; offsets[1] = g_hdr.savedOffsets[1]; }
         g_hdr.saved = false; g_hdr.inside = false;
         return 1;

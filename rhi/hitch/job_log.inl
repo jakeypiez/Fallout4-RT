@@ -31,7 +31,8 @@ static void Tick()
 static void Install()   // DllMain
 {
     if (!EnvIs("F4RHI_GAME_JOBLOG", "1")) return;
-    char* const exe = (char*)GetModuleHandleA(nullptr); Entry* const t = (Entry*)(exe + 0x3788d80); bool good = false;
+    if (!f4addr::Get().jobTableBegin) return;
+    char* const exe = (char*)GetModuleHandleA(nullptr); Entry* const t = (Entry*)(exe + f4addr::Get().jobTableBegin); bool good = false;
     __try { good = !strcmp(t[0].name, "Signal render ok.") && t[0].fn == exe + 0xcbd640; } __except (EXCEPTION_EXECUTE_HANDLER) {}
     if (!good) { Log("joblog: the game's job tables were not found"); return; }
     static Fn stubs[kMax]; Fill(stubs, std::make_integer_sequence<int, kMax>{});

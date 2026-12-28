@@ -51,7 +51,28 @@ cbuffer Tuning : register(b11) { float4 tuning; }
 
 #include "ggx_brdf.hlsl"
 
+#if defined(FO4_111)
+#if defined(DF_SHADOW) && DF_SHADOW == 4
+#define DF_CB2_ROWS 25
+#elif defined(DF_SPOT) || (defined(DF_SHADOW) && DF_SHADOW >= 1 && DF_SHADOW <= 3)
+#define DF_CB2_ROWS 21
+#elif defined(DF_PROJECTED)
+#define DF_CB2_ROWS 15
+#elif defined(DF_AMBIENT)
+#define DF_CB2_ROWS 9
+#elif defined(DF_POINT)
+#define DF_CB2_ROWS 4
+#else
+#define DF_CB2_ROWS 3
+#endif
 #if defined(DF_SUN)
+#define DF_CB12_ROWS 31
+#elif defined(DF_POINT)
+#define DF_CB12_ROWS 30
+#else
+#define DF_CB12_ROWS 28
+#endif
+#elif defined(DF_SUN)
 #define DF_CB2_ROWS 28
 #define DF_RATIO_ROW 27
 #define DF_CB12_ROWS 31
@@ -110,6 +131,16 @@ float3 AmbientCube(float3 n)
 PsOut main(float4 svPosition : SV_Position)
 {
     PsOut o;
+#if defined(FO4_111)
+    float2 uv = svPosition.xy * c2[0].xy;
+
+    // view-space position from the split depth range (first person 0..0.01, world 0.01..1)
+    float depth = tDepth.SampleLevel(s3, uv, 0).x;
+    float4 ndc;
+    ndc.x = svPosition.x * c2[0].z * 2.0 - 1.0;
+    ndc.y = (1.0 - svPosition.y * c2[0].w) * 2.0 - 1.0;
+    ndc.w = 1.0;
+#else
     float2 uv = svPosition.xy * c2[DF_RATIO_ROW].xy * c2[0].xy;
 
     // view-space position from the split depth range (first person 0..0.01, world 0.01..1)
@@ -118,6 +149,7 @@ PsOut main(float4 svPosition : SV_Position)
     ndc.x = svPosition.x * c2[0].x * 2.0 - 1.0;
     ndc.y = (1.0 - svPosition.y * c2[0].y) * 2.0 - 1.0;
     ndc.w = 1.0;
+#endif
     float4 m0, m1, m2, m3;
     if (depth <= 0.01) { ndc.z = depth * 100.0; m0 = c12[24]; m1 = c12[25]; m2 = c12[26]; m3 = c12[27]; }
     else { ndc.z = depth * 1.01 - 0.01; m0 = c12[20]; m1 = c12[21]; m2 = c12[22]; m3 = c12[23]; }

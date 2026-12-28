@@ -55,7 +55,14 @@
 #define DC_LIGHT_SUM 1          // reads specular t4 and emissive t6
 #endif
 
+#if defined(FO4_111) && defined(DC_SSR)
+cbuffer PerGeometry : register(b2) { float4 c2[6]; }
 #if defined(DC_FOG)
+cbuffer PerFrame : register(b12) { float4 c12[47]; }
+#else
+cbuffer PerFrame : register(b12) { float4 c12[31]; }
+#endif
+#elif defined(DC_FOG)
 cbuffer PerGeometry : register(b2) { float4 c2[3]; }
 cbuffer PerFrame : register(b12) { float4 c12[47]; }
 #else
@@ -218,8 +225,13 @@ float4 main(float4 svPosition : SV_Position
     float depth = tDepth.SampleLevel(s7, uv, 0).x;
     bool firstPerson = depth <= 0.01;
     float4 ndc;
+#if defined(FO4_111)
+    ndc.x = (uv.x * c2[0].z) * 2.0 - 1.0;
+    ndc.y = (1.0 - uv.y * c2[0].w) * 2.0 - 1.0;
+#else
     ndc.x = uv.x * 2.0 - 1.0;
     ndc.y = (1.0 - svPosition.y * c2[0].y) * 2.0 - 1.0;
+#endif
     ndc.w = 1.0;
     float4 m0, m1, m2, m3;
     if (firstPerson) { ndc.z = depth * 100.0; m0 = c12[24]; m1 = c12[25]; m2 = c12[26]; m3 = c12[27]; }
@@ -254,7 +266,11 @@ float4 main(float4 svPosition : SV_Position
     }
 #if defined(DC_SSR)
     {
+#if defined(FO4_111)
+        float4 hit = tReflection.Sample(s14, min(uv, c2[5].xy));
+#else
         float4 hit = tReflection.Sample(s14, uv);
+#endif
         env = lerp(env, hit.xyz * c0[1].x, min(hit.w * c0[2].z, 1.0));
     }
 #endif

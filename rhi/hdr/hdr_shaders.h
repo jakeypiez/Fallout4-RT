@@ -22,8 +22,16 @@ cbuffer Params : register(b2) { float4 P[5]; }
 #if HDR_EXTEND
 cbuffer Colour : register(b11) { float4 colour; }   // the module's own (N11_SetTuning): x = 1 + F4RHI_HDR_COLOUR / 100; 0: not given, all of it
 #endif
+#if HDR_SWAP_SCENE_BLOOM
+// Fallout 4 1.11.240.0 swapped t0/s0 (scene) and t1/s1 (bloom), and bloom UV scale moved to P[4].xy.
+SamplerState sScene : register(s0); SamplerState sBloom : register(s1); SamplerState sAdapt : register(s2); SamplerState sMask : register(s3);
+Texture2D<float4> tScene : register(t0); Texture2D<float4> tBloom : register(t1); Texture2D<float4> tAdapt : register(t2); Texture2D<float4> tMask : register(t3);
+#define HDR_BLOOM_UV (uv * P[4].xy)
+#else
 SamplerState sBloom : register(s0); SamplerState sScene : register(s1); SamplerState sAdapt : register(s2); SamplerState sMask : register(s3);
 Texture2D<float4> tBloom : register(t0); Texture2D<float4> tScene : register(t1); Texture2D<float4> tAdapt : register(t2); Texture2D<float4> tMask : register(t3);
+#define HDR_BLOOM_UV (uv * P[4].zw)
+#endif
 
 // the game's curve: F(2c) / F(11.2) with F(x) = (x (0.15 x + 0.05) + 0.2 E) / (x (0.15 x + 0.5) + 0.06) - E / 0.3
 float3 Curve(float3 c, float E, float white)
@@ -54,7 +62,7 @@ float4 main(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_Target0
 {
     float3 scene = tScene.Sample(sScene, uv).xyz;
     float mask = tMask.Sample(sMask, uv).w;
-    float3 bloom = tBloom.Sample(sBloom, uv * P[4].zw).xyz;
+    float3 bloom = tBloom.Sample(sBloom, HDR_BLOOM_UV).xyz;
     if (abs(mask * 255.0 - 4.0) < 0.25) return float4(scene, 1.0);   // pixels the game leaves as they are
     float adapted = tAdapt.Sample(sAdapt, uv).x;
     float exposure = P[1].z / (adapted + 0.001);
@@ -165,17 +173,22 @@ float4 ps(V i) : SV_Target
 }
 )f4hdr";
 
-// The game's three pixel shaders that are replaced: FNV-1a of the bytecode and its length (ShadersFX\Shaders011.fxp of 1.10.163).
-static const struct { unsigned long long hash; size_t size; const char* name; } kHdrGameShaders[3] = {
+// The game's three pixel shaders that are replaced: FNV-1a of the bytecode and its length.
+struct HdrGameShaderEntry { unsigned long long hash; size_t size; const char* name; };
+// 1.10.163:
+static const HdrGameShaderEntry kHdrGameShaders[3] = {
     { 0xd017c42271805785ull, 1772, "HDRTonemapBlendCinematic" }, { 0x58afb48e5e4d13d4ull, 1848, "HDRTonemapBlendCinematicFade" }, { 0x05840cb639a564c6ull, 928, "GammaCorrectLUT" } };
+// 1.11.240.0 (Next-Gen / Anniversary; swapped t0/t1 and P[4].xy in tonemap):
+static const HdrGameShaderEntry kHdrGameShaders111[3] = {
+    { 0x5e4cffe66ada6e18ull, 1772, "HDRTonemapBlendCinematic" }, { 0x0ebb3a08e56b6980ull, 1848, "HDRTonemapBlendCinematicFade" }, { 0x05840cb639a564c6ull, 928, "GammaCorrectLUT" } };
 static unsigned long long HdrFnv(const void* p, size_t n) { unsigned long long h = 14695981039346656037ull; const unsigned char* b = static_cast<const unsigned char*>(p); for (size_t i = 0; i < n; ++i) { h ^= b[i]; h *= 1099511628211ull; } return h; }
 
 struct HdrMacroText { char peak[32], shoulder[32], scene[32]; };
-// Fills `m` (five entries and the terminator) for D3DCompile. extend: the highlight extension is compiled in.
+// Fills `m` (six entries and the terminator) for D3DCompile. extend: the highlight extension is compiled in.
 #ifdef D3D_COMPILE_STANDARD_FILE_INCLUDE
-inline void HdrMacros(D3D_SHADER_MACRO* m, HdrMacroText* t, double peakOverPaper, double shoulder, double sceneScale, bool fade, bool extend)
+inline void HdrMacros(D3D_SHADER_MACRO* m, HdrMacroText* t, double peakOverPaper, double shoulder, double sceneScale, bool fade, bool extend, bool swapSceneBloom = false)
 {
     snprintf(t->peak, sizeof t->peak, "%.9f", peakOverPaper); snprintf(t->shoulder, sizeof t->shoulder, "%.9f", shoulder); snprintf(t->scene, sizeof t->scene, "%.9f", sceneScale);
-    m[0] = { "HDR_PEAK", t->peak }; m[1] = { "HDR_SHOULDER", t->shoulder }; m[2] = { "HDR_SCENE", t->scene }; m[3] = { "HDR_FADE", fade ? "1" : "0" }; m[4] = { "HDR_EXTEND", extend ? "1" : "0" }; m[5] = { nullptr, nullptr };
+    m[0] = { "HDR_PEAK", t->peak }; m[1] = { "HDR_SHOULDER", t->shoulder }; m[2] = { "HDR_SCENE", t->scene }; m[3] = { "HDR_FADE", fade ? "1" : "0" }; m[4] = { "HDR_EXTEND", extend ? "1" : "0" }; m[5] = { "HDR_SWAP_SCENE_BLOOM", swapSceneBloom ? "1" : "0" }; m[6] = { nullptr, nullptr };
 }
 #endif

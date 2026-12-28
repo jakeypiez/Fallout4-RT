@@ -12,8 +12,8 @@
 // RemoveGroup 0x141cc4400). Group numbers and the shapes are the only things held here.
 namespace fargrass {
 static char* Exe() { static char* const e = reinterpret_cast<char*>(GetModuleHandleA(nullptr)); return e; }
-static char* Manager() { return *reinterpret_cast<char**>(Exe() + 0x58d0a98); }
-static char* Tes() { return *reinterpret_cast<char**>(Exe() + 0x5aa4288); }
+static char* Manager() { auto** p = f4addr::Ptr<char*>(f4addr::Get().grassManagerPtr); return p ? *p : nullptr; }
+static char* Tes() { auto** p = f4addr::Ptr<char*>(f4addr::Get().tesPtr); return p ? *p : nullptr; }
 #pragma pack(push, 1)
 struct FileCell { UINT mark, bytes, world; short x, y; UINT types; };                          // bytes: of the whole record
 struct FileType { UINT id; float wave; unsigned char vertexLighting, uniform, fit, nameLength; UINT groups; };   // the name follows (without "meshes\"), its zero included
@@ -34,12 +34,14 @@ struct CellGrass { UINT64 key; const char* name; char* shape; UINT* handles; UIN
 struct CellRead { int types; CellGrass* const* list; };
 static bool ReadCell(const Place& at, int x, int y, CellRead* r)
 {
+    const auto& a = f4addr::Get();
+    if (!a.fnCellGridGet || !a.fnCellGetCoords || !a.fnCellExtraList || !a.iniGridsToLoad) return false;
     __try {
-        const int half = *reinterpret_cast<int*>(Exe() + 0x36d9b50) / 2; r->types = 0; r->list = nullptr;
-        char** slot = reinterpret_cast<char** (__fastcall*)(void*, int, int)>(Exe() + 0x1d2d00)(*reinterpret_cast<void**>(at.tes + 0x18), x - at.x + half, y - at.y + half); char* cell = slot ? *slot : nullptr; if (!cell) return false;
-        int cx = 0, cy = 0; reinterpret_cast<void (__fastcall*)(void*, int*, int*)>(Exe() + 0x3b1080)(cell, &cx, &cy); if (cx != x || cy != y) return false;
+        const int half = *f4addr::Ptr<int>(a.iniGridsToLoad) / 2; r->types = 0; r->list = nullptr;
+        char** slot = reinterpret_cast<char** (__fastcall*)(void*, int, int)>(Exe() + a.fnCellGridGet)(*reinterpret_cast<void**>(at.tes + 0x18), x - at.x + half, y - at.y + half); char* cell = slot ? *slot : nullptr; if (!cell) return false;
+        int cx = 0, cy = 0; reinterpret_cast<void (__fastcall*)(void*, int*, int*)>(Exe() + a.fnCellGetCoords)(cell, &cx, &cy); if (cx != x || cy != y) return false;
         char* extra = *reinterpret_cast<char**>(cell + 0x48); if (!extra) return false;
-        char* list = reinterpret_cast<char* (__fastcall*)(void*, bool)>(Exe() + 0x99210)(extra, false); if (!list) return true;
+        char* list = reinterpret_cast<char* (__fastcall*)(void*, bool)>(Exe() + a.fnCellExtraList)(extra, false); if (!list) return true;
         r->list = *reinterpret_cast<CellGrass* const**>(list); r->types = (int)*reinterpret_cast<UINT*>(list + 0x10); return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
@@ -94,7 +96,9 @@ static void MakeTick()   // one loaded block after the other: go there, wait unt
     if (!mk.on) return; Place p; const double now = NowMs(); if (!Here(&p)) return;   // (the first outdoor place starts it: the console list or a save brings the game there)
     static bool sent = false; static double sentAt = 0;
     static double frameAt = 0, freeAt = 0; if (now - frameAt > 300) freeAt = now; frameAt = now;   // the end of the last load: the game stands still while it loads
-    static const auto console = reinterpret_cast<void (*)(const char*)>(Exe() + 0x125b4a0);
+    const size_t fnCon = f4addr::Get().fnConsoleCmd;
+    if (!fnCon) return;
+    const auto console = reinterpret_cast<void (*)(const char*)>(Exe() + fnCon);
     static bool border = false; if (!border) { border = true; console("setini \"bBorderRegionsEnabled:General\" 0"); }   // the map's border sends the player back; in memory only
     if (!sent) { char cmd[128]; sprintf_s(cmd, "cow %s %d %d", mk.world, mk.cx, mk.cy); console(cmd); sent = true; sentAt = freeAt = now; mk.since = 0; return; }
     if (p.x != mk.cx || p.y != mk.cy) { if (now - freeAt > 6000) { ++mk.away; Log("grass file: %d,%d was not reached (at %d,%d)", mk.cx, mk.cy, p.x, p.y); goto next; } mk.since = 0; return; }
@@ -126,23 +130,31 @@ static void OpenFile()   // on a thread of its own: the file is mapped and its r
 }
 static char* ShapeFor(const FileType* t, const char* name, int x, int y)
 {
+    const size_t fn = f4addr::Get().fnGrassLoadType;
+    if (!fn) return nullptr;
     struct { const char* file; UINT id; float r[4]; float wave; unsigned char vertexLighting, uniform, fit, wind; } gp = { name, t->id, {}, t->wave, t->vertexLighting, t->uniform, t->fit, 1 };
-    __try { UINT64 key = 0; void* held = nullptr; char* s = reinterpret_cast<char* (__fastcall*)(void*, void*, int, int, UINT64*, void**)>(Exe() + 0x192910)(Manager(), &gp, x / 12, y / 12, &key, &held); return s; } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+    __try { UINT64 key = 0; void* held = nullptr; char* s = reinterpret_cast<char* (__fastcall*)(void*, void*, int, int, UINT64*, void**)>(Exe() + fn)(Manager(), &gp, x / 12, y / 12, &key, &held); return s; } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
 }
 static UINT AddGroup(char* shape, const FileGroup* q)
 {
-    __try { FileGroup h = *q; const UINT each = *reinterpret_cast<UINT*>(shape + 0x188); h.triangles = each * h.blades; const UINT n = reinterpret_cast<UINT (__fastcall*)(void*, const void*, const void*)>(Exe() + 0x1cc3670)(shape, &h, q + 1); InterlockedIncrement(reinterpret_cast<long*>(shape + 8)); return n; } __except (EXCEPTION_EXECUTE_HANDLER) { return ~0u; }
+    const size_t fn = f4addr::Get().fnGrassAddGroup;
+    if (!fn) return ~0u;
+    __try { FileGroup h = *q; const UINT each = *reinterpret_cast<UINT*>(shape + 0x188); h.triangles = each * h.blades; const UINT n = reinterpret_cast<UINT (__fastcall*)(void*, const void*, const void*)>(Exe() + fn)(shape, &h, q + 1); InterlockedIncrement(reinterpret_cast<long*>(shape + 8)); return n; } __except (EXCEPTION_EXECUTE_HANDLER) { return ~0u; }
 }
 static void DropGroup(const Kept& k)
 {
-    __try { reinterpret_cast<void (__fastcall*)(void*, UINT)>(Exe() + 0x1cc4400)(k.shape, k.group); if (!InterlockedDecrement(reinterpret_cast<long*>(k.shape + 8))) (*reinterpret_cast<void (__fastcall***)(void*)>(k.shape))[1](k.shape); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    const size_t fn = f4addr::Get().fnGrassRemoveGroup;
+    if (!fn) return;
+    __try { reinterpret_cast<void (__fastcall*)(void*, UINT)>(Exe() + fn)(k.shape, k.group); if (!InterlockedDecrement(reinterpret_cast<long*>(k.shape + 8))) (*reinterpret_cast<void (__fastcall***)(void*)>(k.shape))[1](k.shape); } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 static bool Orphan(const char* shape) { __try { return !*reinterpret_cast<char* const*>(shape + 0x28); } __except (EXCEPTION_EXECUTE_HANDLER) { return true; } }
 static void Reach()   // how far the shader and the culling let grass be seen: the game's setting, or the edge of ours
 {
+    const auto& a = f4addr::Get();
+    if (!a.iniGrassStartFade || !a.fnGrassUpdateDist) return;
     __try {
-        char* const m = Manager(); float* const start = reinterpret_cast<float*>(Exe() + 0x36d8b68); if (!dr.base) dr.base = *start; const float ours = (dr.radius + 0.4f) * 4096 - 1000; *start = dr.radius > 2 && ours > dr.base ? ours : dr.base;
-        reinterpret_cast<void (__fastcall*)(void*)>(Exe() + 0x191d60)(m); const float far_ = *reinterpret_cast<float*>(m + 0x58);
+        char* const m = Manager(); float* const start = f4addr::Ptr<float>(a.iniGrassStartFade); if (!m || !start) return; if (!dr.base) dr.base = *start; const float ours = (dr.radius + 0.4f) * 4096 - 1000; *start = dr.radius > 2 && ours > dr.base ? ours : dr.base;
+        reinterpret_cast<void (__fastcall*)(void*)>(Exe() + a.fnGrassUpdateDist)(m); const float far_ = *reinterpret_cast<float*>(m + 0x58);
         struct Entry { UINT64 key; char* const* type; const Entry* next; }; const UINT cap = *reinterpret_cast<const UINT*>(m + 0x14); const Entry* const e = *reinterpret_cast<const Entry* const*>(m + 0x30); int n = 0;
         if (e && cap <= 65536) for (UINT i = 0; i < cap; ++i) if (e[i].next && e[i].type && *e[i].type) { *reinterpret_cast<float*>(*e[i].type + 0x190) = far_; ++n; }
         Log("grass (F4RHI_GRASS_FAR): %d cells around the player's (0: the game's 2); fades from %.0f units, gone at %.0f; %d shapes", dr.radius, *start, far_, n);

@@ -1,4 +1,4 @@
-# Makes the shader package from your own copy of Fallout 4 (1.10.163), start to finish (README.md, "The package, in one go").
+# Makes the shader package from your own copy of Fallout 4 (1.10.163, or Steam 1.11.240 with -Steam111).
 #
 #   powershell -ExecutionPolicy Bypass -File devtools\shaders\build_package.ps1 -Game "D:\Games\Fallout 4" -Work D:\shader_work
 #
@@ -12,8 +12,11 @@
 #   -Jobs      compiles at a time (default: the processor's threads less two)
 #   -Python    the Python to use, 3.10 or newer (default: the one on the path)
 param([Parameter(Mandatory = $true)][string]$Game, [Parameter(Mandatory = $true)][string]$Work, [string]$Out = '', [switch]$Classic,
-      [int]$Jobs = [Math]::Max(1, [Environment]::ProcessorCount - 2), [string]$Python = 'python')
+      [int]$Jobs = [Math]::Max(1, [Environment]::ProcessorCount - 2), [string]$Python = 'python', [switch]$Steam111)
 $ErrorActionPreference = 'Stop'
+if ($Steam111 -and $Classic) { throw 'Classic requires the older game and the classic branch.' }
+$expectedHash = if ($Steam111) { '83c71550525a5ca952ba711c06f48679' } else { 'b8ddf1ce40d90636104f5b54f2f0b307' }
+$expectedCount = if ($Steam111) { 2016 } else { 2013 }
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 function Get-FullPath([string]$Path) {
@@ -57,7 +60,7 @@ $env:F4SHADER_WORK = $Work
 try {
     Invoke-Tool 'the shaders out of the game''s archive' @('extract.py', '--game', $Game, '--out', $Work)
     $found = if ((Get-Content (Join-Path $Work 'manifest.json') -TotalCount 5) -join ' ' -match '"md5": "([0-9a-f]{32})"') { $Matches[1] }
-    if ($found -ne 'b8ddf1ce40d90636104f5b54f2f0b307') { throw "this is not the shader archive of Fallout 4 1.10.163 (its shader file has the MD5 $found): a later version of the game, or a mod that replaces it" }
+    if ($found -ne $expectedHash) { throw "Unexpected shader archive (MD5 $found, expected $expectedHash). Check the game version and shader mods." }
     Invoke-Tool 'bytecode to HLSL' @('pipeline.py', 'decompile')
     Invoke-Tool 'HLSL built again (fxc and dxc)' @('pipeline.py', 'compile', '--jobs', "$Jobs")
     Invoke-Tool 'the water shaders with the traced sun: edit' @('fwd.py', 'write', '--families', 'Water')
@@ -65,7 +68,8 @@ try {
     Invoke-Tool 'the same: against the plain rebuild' @('fwd.py', 'static')
     Invoke-Tool 'the package' @('package.py', 'build', '--work', $Work, '--fwd', 'fwd/dxil', '--out', $Out)
     $n = Get-EntryCount $Out
-    if ($n -ne 2013) { & $Python -I (Join-Path $here 'pipeline.py') failures; throw "$Out has $n shaders, not 2013: see `"left out`" above" }
+    if ($n -ne $expectedCount) { & $Python -I (Join-Path $here 'pipeline.py') failures; throw "Expected $expectedCount shaders in $Out, found $n." }
+    if ($Steam111) { Invoke-Tool 'Verify Steam 1.11 package' @('package.py', 'check', $Out) }
     if ($Classic) {
         Invoke-Tool 'the classic package: shaders that can be cut open' @('cut.py', '--base', $Out, '--work', $Work, '--also', (Join-Path $Work 'fwd\hlsl'), '--temp', (Join-Path $Work 'cut'), '--out', $classicOut, '--jobs', "$Jobs")
         Invoke-Tool 'the classic package: check' @('package.py', 'check', $classicOut)

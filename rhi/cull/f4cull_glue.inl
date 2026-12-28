@@ -85,7 +85,7 @@ static void CullFrame(void* rendererData, void* renderTargetManager)
         static char cmds[64][48]; static unsigned next = 0; char* cmd = cmds[next++ & 63];   // the console queues the pointer: the text must outlive this call
         double t = turn.secs > 0 ? (NowMs() - turn.t0) / (turn.secs * 1000.0) : 1; if (t >= 1) { t = 1; turn.on = false; }
         sprintf_s(cmd, 48, "player.setangle z %.3f", turn.from + (turn.to - turn.from) * (float)t);
-        reinterpret_cast<void (*)(const char*)>(reinterpret_cast<char*>(GetModuleHandleA(nullptr)) + 0x125b4a0)(cmd);
+        if (auto* fn = f4addr::Ptr<void(const char*)>(f4addr::Get().fnConsoleCmd)) fn(cmd);
     }
     if (!inited || !OnMainThread()) return;
     const UINT64 frame = g_presentIndex - 1;

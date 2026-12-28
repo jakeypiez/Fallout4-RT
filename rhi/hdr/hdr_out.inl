@@ -77,15 +77,23 @@ static void HdrOutAfter(IDXGISwapChain* layerChain, ID3D11Device* device)
         g_out.shoulder, g_out.gamut, g_out.srgb ? "sRGB" : "a 2.2 power", g_out.uiClamp ? 1 : 0, g_out.view.load());
     if (!g_out.tonemap) { Log("HDR output: the game's tone map and colour tables are left as they are (F4RHI_HDR_TONEMAP=0): the SDR picture in the HDR signal"); return; }
     // The replacements of the game's tone-map and colour-table shaders, compiled for these numbers.
+    const bool is111 = f4addr::Get().version == 111;
+    static const HdrHookRow rows111[3] = {
+        { kHdrGameShaders111[0].hash, kHdrGameShaders111[0].size, kHdrGameShaders111[0].name },
+        { kHdrGameShaders111[1].hash, kHdrGameShaders111[1].size, kHdrGameShaders111[1].name },
+        { kHdrGameShaders111[2].hash, kHdrGameShaders111[2].size, kHdrGameShaders111[2].name },
+    };
+    const auto* gameShaders = is111 ? kHdrGameShaders111 : kHdrGameShaders;
+    if (is111) g_hdrHook.rows = rows111;
     const double P = g_out.peak / g_out.paper, sceneLevel = pow(g_out.paper / g_out.ui, 1.0 / 2.2); int made = 0;
     for (int i = 0; i < 3; ++i) {
-        D3D_SHADER_MACRO m[6]; HdrMacroText t; HdrMacros(m, &t, P, g_out.shoulder, sceneLevel, i == 1, P > 1.0001); ComPtr<ID3DBlob> err;
+        D3D_SHADER_MACRO m[7]; HdrMacroText t; HdrMacros(m, &t, P, g_out.shoulder, sceneLevel, i == 1, P > 1.0001, is111); ComPtr<ID3DBlob> err;
         const char* src = i == 2 ? kHdrLut : kHdrTonemap; const size_t len = i == 2 ? sizeof kHdrLut - 1 : sizeof kHdrTonemap - 1;
-        HRESULT hr = D3DCompile(src, len, kHdrGameShaders[i].name, m, nullptr, "main", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &g_hdrHook.blob[i], &err);
-        if (FAILED(hr)) { g_hdrHook.blob[i].Reset(); Log("HDR output: the replacement of %s does not compile (0x%08lx): %s", kHdrGameShaders[i].name, hr, err ? (const char*)err->GetBufferPointer() : ""); } else ++made;
+        HRESULT hr = D3DCompile(src, len, gameShaders[i].name, m, nullptr, "main", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &g_hdrHook.blob[i], &err);
+        if (FAILED(hr)) { g_hdrHook.blob[i].Reset(); Log("HDR output: the replacement of %s does not compile (0x%08lx): %s", gameShaders[i].name, hr, err ? (const char*)err->GetBufferPointer() : ""); } else ++made;
     }
     g_hdrHook.say = Log; const bool hooked = made && HdrHookInstall(device);   // (once for the device's class; chains with the GGX hook on the same entry: hdr_hook.h)
-    if (hooked) for (int i = 0; i < 3; ++i) if (g_hdrHook.blob[i]) N11_PsoAlias(kHdrGameShaders[i].hash, g_hdrHook.blob[i]->GetBufferPointer(), g_hdrHook.blob[i]->GetBufferSize());   // F4RHI_PSOPLAN: the plan names the game's three shaders; it then means these (as the GGX set, GgxStart)
+    if (hooked) for (int i = 0; i < 3; ++i) if (g_hdrHook.blob[i]) N11_PsoAlias(gameShaders[i].hash, g_hdrHook.blob[i]->GetBufferPointer(), g_hdrHook.blob[i]->GetBufferSize());   // F4RHI_PSOPLAN: the plan names the game's three shaders; it then means these (as the GGX set, GgxStart)
     Log("HDR output: %d of 3 replacement shaders compiled (peak %.3f x paper white, scene level %.4f of the interface's)%s", made, P, sceneLevel, hooked ? "; they take the place of the game's when it creates them" : "; the device could not be hooked: the game's tone map stays");
 }
 

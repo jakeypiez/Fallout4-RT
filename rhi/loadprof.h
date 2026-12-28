@@ -33,7 +33,7 @@ extern "C" void N11_SetPresentBegin(void (*begin)());
 static unsigned LoadEnv() { char e[16]; return GetEnvironmentVariableA("F4RHI_LOAD", e, sizeof e) ? (unsigned)strtoul(e, nullptr, 0) & 1u : 0; }
 static std::atomic<unsigned> g_loadFlags{ LoadEnv() };
 static std::atomic<bool> g_nativeSeen{ false };   // set at the first F4RHI_Frame in native mode
-static void LowerBarrier() { if (g_loadFlags.load(std::memory_order_relaxed) & 1) *reinterpret_cast<volatile unsigned*>(reinterpret_cast<char*>(GetModuleHandleA(nullptr)) + 0x609bfa0) = 0; }
+static void LowerBarrier() { if (g_loadFlags.load(std::memory_order_relaxed) & 1) { if (auto* b = f4addr::Ptr<volatile unsigned>(f4addr::Get().presentBarrier)) *b = 0; } }
 
 // ---- the profiler ----------------------------------------------------------------------------------------------------
 enum { kCounts = 13, kMaxThreads = 48 };   // kCounts: n11::kLsCount (checked at start)
@@ -45,12 +45,14 @@ struct ThreadStacks { unsigned total = 0, waiting = 0; std::unordered_map<uintpt
 struct Sums { double seconds = 0; unsigned long long samples = 0, heldLoading = 0, heldMain = 0, heldOther = 0, waiters = 0, waited = 0, barrier = 0, presentsMain = 0, presentsLoading = 0, readBytes = 0, readOps = 0; double cpuMs = 0; };
 
 static double TicksMs(unsigned long long t) { static LARGE_INTEGER f; if (!f.QuadPart) QueryPerformanceFrequency(&f); return t * 1000.0 / f.QuadPart; }
-static bool ReadLock(const char* exe, DWORD* owner, unsigned* waiters, unsigned* barrier)
+static bool ReadLock(const char*, DWORD* owner, unsigned* waiters, unsigned* barrier)
 {
     __try {
-        const RTL_CRITICAL_SECTION* cs = reinterpret_cast<const RTL_CRITICAL_SECTION*>(exe + 0x61e2e90);
+        const RTL_CRITICAL_SECTION* cs = f4addr::RendererLockPtr();
+        const volatile unsigned* bp = f4addr::Ptr<const volatile unsigned>(f4addr::Get().presentBarrier);
+        if (!cs || !bp) return false;
         *owner = (DWORD)(uintptr_t)cs->OwningThread; const LONG lc = cs->LockCount; *waiters = (lc & 1) && !*owner ? 0 : ((unsigned)~lc) >> 2;   // LockCount: bit 0 set = free, bit 1 clear = a waiter was woken, the rest = not(waiters)
-        *barrier = *reinterpret_cast<const volatile unsigned*>(exe + 0x609bfa0); return true;
+        *barrier = *bp; return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 static void TopOf(const char* head, std::unordered_map<uintptr_t, unsigned>& m, uintptr_t exeLo, uintptr_t dllLo, uintptr_t dllHi, unsigned total, int count, double least)

@@ -38,6 +38,7 @@
 #include <math.h>
 #include <mutex>
 #include <array>
+#include "f4_addrs.h"
 #include <map>
 #include <unordered_map>
 #include <vector>
@@ -613,7 +614,8 @@ struct alignas(16) RendererShadowState {
     void* csUav[8]; void* constantBuffers[4][3]; unsigned long long vertexDesc; void* shaders[4]; int topology;
     V4 posAdjust, previousPosAdjust; ViewData cameraData;
 };
-const size_t kRenderTargetIds = 3524, kDepthStencilTargetIds = 3924;   // uint32 arrays inside RenderTargetManager: logical index -> slot
+const size_t kRenderTargetIds = f4addr::Get().rtmRtIds ? f4addr::Get().rtmRtIds : 3524;
+const size_t kDepthStencilTargetIds = f4addr::Get().rtmDsIds ? f4addr::Get().rtmDsIds : 3924;   // uint32 arrays inside RenderTargetManager: logical index -> slot
 enum { RT_MAIN = 1, RT_NORMALS = 27, RT_MOTION = 32, DS_MAIN = 1 };
 }
 
@@ -799,11 +801,12 @@ struct RayViewArgs { float clipToWorld[16]; float posAdjust[3]; int shadows; flo
 // no cell is loaded yet) and again every frame in case something writes them back.
 static void TestSettings(bool first)
 {
-    // (not the game: rhi\test_harness.cpp loads the DLL into a small program, where these addresses are not mapped)
-    { static int game = -1; if (game < 0) { const char* base = reinterpret_cast<const char*>(GetModuleHandleA(nullptr)); const IMAGE_NT_HEADERS* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew); game = nt->OptionalHeader.SizeOfImage > 0x38c7890u ? 1 : 0; } if (!game) return; }
+    char* c = f4addr::Ptr<char>(f4addr::Get().iniUseCombined);
+    char* p = f4addr::Ptr<char>(f4addr::Get().iniUsePreCulled);
+    if (!c || !p) return;
     static const bool noCombined = EnvIs("F4RHI_NOCOMBINED", "1"), noPrevis = EnvIs("F4RHI_NOPREVIS", "1");
-    if (!noCombined && !noPrevis) { if (first) { char* exe = reinterpret_cast<char*>(GetModuleHandleA(nullptr)); Log("settings: bUseCombinedObjects %d, bUsePreCulledObjects %d (as the game has them)", exe[0x36e9c00], exe[0x38c7890]); } return; }
-    char* exe = reinterpret_cast<char*>(GetModuleHandleA(nullptr)); char* c = exe + 0x36e9c00; char* p = exe + 0x38c7890; static int said = 0;
+    if (!noCombined && !noPrevis) { if (first) Log("settings: bUseCombinedObjects %d, bUsePreCulledObjects %d (as the game has them)", *c, *p); return; }
+    static int said = 0;
     if (first || ((noCombined && *c) || (noPrevis && *p)) && said++ < 5) Log("settings: bUseCombinedObjects was %d, bUsePreCulledObjects was %d%s; test switches set them to %d and %d", *c, *p, first ? "" : " (written back by the game)", noCombined ? 0 : *c, noPrevis ? 0 : *p);
     if (noCombined) *c = 0; if (noPrevis) *p = 0;
 }
@@ -1422,7 +1425,7 @@ static int MeshWhyNot(const unsigned char* positions, UINT take, bool full, UINT
 // Cut-outs: what an alpha-tested object's texture is. BSGeometry: shader property +0x138 (a BSLightingShaderProperty by its
 // vtable), its material +0x58, the material's diffuse NiTexture +0x48, that texture's name entry +0x10 and renderer texture
 // (BSGraphics::Texture) +0x38. NiAlphaProperty +0x130: threshold +0x2a.
-static const char* const g_lightingPropertyVtable = (const char*)GetModuleHandleA(nullptr) + 0x30859f8;
+static const char* const g_lightingPropertyVtable = f4addr::CPtr(f4addr::Get().vtLightingProperty);
 struct CutRead { const void* key; void* gtex; unsigned char ref; };
 static bool ReadCutout(const char* geo, CutRead* o)
 {
@@ -1453,7 +1456,7 @@ static float ReadBackLight(const char* geo)
 // yet checked in the game: BSEffectShaderProperty (vtable exe+0x30857c8, set by its constructor 0x1427caac0) material
 // +0x58: base colour RGBA +0x48, colour scale +0x84, shown as pow(colour x scale, 2.2); BSLightingShaderProperty:
 // material alpha +0x80 and no colour (the light let through is 1 - alpha).
-static const char* const g_effectPropertyVtable = (const char*)GetModuleHandleA(nullptr) + 0x30857c8;
+static const char* const g_effectPropertyVtable = f4addr::CPtr(f4addr::Get().vtEffectProperty);
 struct GlassRead { float tint[3]; float opacity; };
 static bool ReadGlass(const char* geo, unsigned short alphaFlags, GlassRead* o)
 {
@@ -1593,7 +1596,7 @@ static UINT TileFor(const void* key, ID3D11ShaderResourceView* direct, void* gte
 //   emit colour: property +0xb8 points at three floats (not the property's own memory after ReplaceEmitColor: copied
 //     here, never kept), scale +0xc8; the shaders use pow(colour x scale, 2.2);
 //   glow map: shader flag 38 and a BSLightingShaderMaterialGlowmap (vtable exe+0x3095fa8), its texture at +0xc0.
-static const char* const g_glowMaterialVtable = (const char*)GetModuleHandleA(nullptr) + 0x3095fa8;
+static const char* const g_glowMaterialVtable = f4addr::CPtr(f4addr::Get().vtGlowMaterial);
 struct SurfaceRead { const void* key; void* gtex; const void* glowKey; void* glowGtex; float emissive[3]; };
 static bool ReadSurface(const char* geo, UINT64 flags, SurfaceRead* o)
 {
@@ -1799,7 +1802,8 @@ static int ReadPalette(const char* geo, float* M, UINT maxBones)
         if (!boneWorld || !boneData) return -4;
         const char* data = *(const char* const*)(boneData + 0x10); if (!data || *(const UINT*)(boneData + 0x20) < n) return -3;
         const float* scales = *(const float* const*)(skin + 0x50);   // NiPoint3A a bone, or null
-        static const float threshold = *(const float*)((const char*)GetModuleHandleA(nullptr) + 0x2c68f70);
+        const float* threshP = f4addr::Ptr<const float>(f4addr::Get().skinPaletteThreshold);
+        const float threshold = threshP ? *threshP : 0.001f;
         long scaled = 0;
         for (UINT b = 0; b < n; ++b) {
             const float* W = boneWorld[b]; float* m = M + (size_t)b * 12;
@@ -1820,7 +1824,7 @@ static int ReadPalette(const char* geo, float* M, UINT maxBones)
             if (pal && *(const UINT*)(skin + 0xb0) == n && *(const UINT*)(skin + 0xbc)) {
                 float worst = 0; UINT at = 0;
                 for (UINT b = 0; b < n; ++b) { if (!boneWorld[b]) continue; for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) { float d = fabsf(M[b * 12 + i * 4 + j] - pal[b * 12 + i * 4 + j]); if (d > worst) { worst = d; at = b; } } }
-                { float wt = 0; for (UINT b = 0; b < n; ++b) { if (!boneWorld[b]) continue; for (int i = 0; i < 3; ++i) { float d = fabsf(M[b * 12 + i * 4 + 3] - pal[b * 12 + i * 4 + 3]); if (d > wt) wt = d; } } t_palWorstT = wt; } t_palWorst = worst; t_palAge = (int)(*(const UINT*)((const char*)GetModuleHandleA(nullptr) + 0x6541f88) - *(const UINT*)(skin + 0xbc)); ++g_palChecked; if (worst > 0.05f) { ++g_palDiffer; if (worst > g_palWorst) { g_palWorst = worst; memcpy(g_palSample, M + at * 12, 48); memcpy(g_palSample + 12, pal + at * 12, 48); } }
+                { float wt = 0; for (UINT b = 0; b < n; ++b) { if (!boneWorld[b]) continue; for (int i = 0; i < 3; ++i) { float d = fabsf(M[b * 12 + i * 4 + 3] - pal[b * 12 + i * 4 + 3]); if (d > wt) wt = d; } } t_palWorstT = wt; } t_palWorst = worst; const UINT* gfp = f4addr::Ptr<const UINT>(f4addr::Get().gfxStateFrameCount); t_palAge = gfp ? (int)(*gfp - *(const UINT*)(skin + 0xbc)) : 0; ++g_palChecked; if (worst > 0.05f) { ++g_palDiffer; if (worst > g_palWorst) { g_palWorst = worst; memcpy(g_palSample, M + at * 12, 48); memcpy(g_palSample + 12, pal + at * 12, 48); } }
                 // translation of bone 0: mine (world) less the game's
                 for (UINT b = 0; b < n; ++b) if (boneWorld[b]) { g_palShift[0] = M[b * 12 + 3] - pal[b * 12 + 3]; g_palShift[1] = M[b * 12 + 7] - pal[b * 12 + 7]; g_palShift[2] = M[b * 12 + 11] - pal[b * 12 + 11]; break; }
             }
@@ -1834,7 +1838,7 @@ static int ReadPalette(const char* geo, float* M, UINT maxBones)
 struct PoseKept { std::vector<float> m; UINT frame; UINT64 when; };
 static SRWLOCK g_poseLock = SRWLOCK_INIT; static std::unordered_map<const void*, PoseKept> g_poses;
 static bool PoseCheckOn() { static const bool on = EnvIs("F4RHI_POSECHECK", "1"); return on; }
-static UINT GameFrame() { return *(const UINT*)((const char*)GetModuleHandleA(nullptr) + 0x6541f88); }
+static UINT GameFrame() { const UINT* p = f4addr::Ptr<const UINT>(f4addr::Get().gfxStateFrameCount); return p ? *p : 0; }
 static void PoseKeep(const void* geometry, const float* m, int bones)
 {
     const float d[3] = { m[3] - g_cameraPos[0], m[7] - g_cameraPos[1], m[11] - g_cameraPos[2] }; if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > 800.f * 800.f) return;
@@ -2373,8 +2377,8 @@ static MoveKeptRow g_moveRows[3][48]; static int g_moveRowCount[3] = {}; static 
 static int MovedUnderPlayer(const void* geometry)   // 0 no, 1 under the third-person root, 2 under the first-person root
 {
     __try {
-        const char* exe = reinterpret_cast<const char*>(GetModuleHandleA(nullptr));
-        const char* player = *reinterpret_cast<const char* const*>(exe + 0x5aa4388); if (!player) return 0;
+        const auto* pp = f4addr::Ptr<const char* const>(f4addr::Get().playerPtr);
+        const char* player = pp ? *pp : nullptr; if (!player) return 0;
         const char* loaded = *(const char* const*)(player + 0xf0); const char* third = loaded ? *(const char* const*)(loaded + 8) : nullptr;
         const char* first = *(const char* const*)(player + 0xb78);
         const char* n = static_cast<const char*>(geometry);
@@ -2443,7 +2447,8 @@ static void PipboySettings()
 static const void* PipboyRead(bool* third)
 {
     __try {
-        const char* player = *reinterpret_cast<const char* const*>(reinterpret_cast<const char*>(GetModuleHandleA(nullptr)) + 0x5aa4388); if (!player) return nullptr;
+        const auto* pp = f4addr::Ptr<const char* const>(f4addr::Get().playerPtr);
+        const char* player = pp ? *pp : nullptr; if (!player) return nullptr;
         *third = (*(const unsigned char*)(player + 0xdfe) & 0x10) != 0;
         return *(const void* const*)(player + 0xc38);
     } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
@@ -2919,8 +2924,8 @@ static void NodesAbove(const void* geometry, char* out, size_t size)   // the na
 static void SpaceNote(UINT64 frame)   // once a frame, before the instances are walked
 {
     static UINT was = ~0u; UINT now = 0;
-    __try { const char* const exe = reinterpret_cast<const char*>(GetModuleHandleA(nullptr));
-            if (*reinterpret_cast<const unsigned char*>(exe + 0x6721bc4)) { const char* player = *reinterpret_cast<const char* const*>(exe + 0x5aa4388); const char* cell = player ? *(const char* const*)(player + 0xb8) : nullptr; now = cell ? *(const UINT*)(cell + 0x14) : was; } }   // (indoors: the cell; outdoors: 0, whatever the cell)
+    __try { const auto& ad = f4addr::Get(); const auto* ind = f4addr::Ptr<const unsigned char>(ad.bInterior);
+            if (ind && *ind) { const auto* pp = f4addr::Ptr<const char* const>(ad.playerPtr); const char* player = pp ? *pp : nullptr; const char* cell = player ? *(const char* const*)(player + 0xb8) : nullptr; now = cell ? *(const UINT*)(cell + 0x14) : was; } }
     __except (EXCEPTION_EXECUTE_HANDLER) { return; }
     if (now != was) { was = now; g_spaceFrame = frame; }
 }
@@ -3749,7 +3754,7 @@ static std::atomic<bool> g_sunShadows{ false };   // ray-traced sun shadows in t
 // The player reference's angles (radians, +0xc0) and position (+0xd0), 8 floats; player singleton *(0x145aa4388).
 static bool ReadPlayerPlace(float* out)
 {
-    __try { const char* player = *reinterpret_cast<const char* const*>(reinterpret_cast<const char*>(GetModuleHandleA(nullptr)) + 0x5aa4388); if (!player) return false; memcpy(out, player + 0xc0, 32); return true; }
+    __try { const auto* pp = f4addr::Ptr<const char* const>(f4addr::Get().playerPtr); const char* player = pp ? *pp : nullptr; if (!player) return false; memcpy(out, player + 0xc0, 32); return true; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 // >>> F4RHI_HDR hunk 1 of 6: HDR output (docs/port/hdr_output.md; rhi/hdr/hdr_out.inl, included further down)
@@ -3830,9 +3835,11 @@ static void SaveShot(int number, UINT64 frame, ID3D11Texture2D* source = nullptr
 static bool ReadSun(float* toSun)
 {
     __try {
-        const char* node = *(const char* const*)(reinterpret_cast<const char*>(GetModuleHandleA(nullptr)) + (0x146721b70ull - 0x140000000ull));
+        const auto& ad = f4addr::Get();
+        const auto* np = f4addr::Ptr<const char* const>(ad.shadowSceneNodePtr);
+        const char* node = np ? *np : nullptr;
         if (!node) return false;
-        const char* light = *(const char* const*)(node + 0x1f8); if (!light) return false;
+        const char* light = *(const char* const*)(node + ad.ssnSunLightOff); if (!light) return false;
         const char* ni = *(const char* const*)(light + 0xb8); if (!ni) return false;
         const float* d = (const float*)(ni + 0x170);
         float len = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]); if (!(len > 0.5f && len < 2.0f)) return false;
@@ -3862,7 +3869,7 @@ static const struct { size_t matrix, posAdjust; const char* name; } kCameraSourc
 static bool ReadCameraCache(CameraRead* o, CameraPick* pick)
 {
     __try {
-        const char* state = reinterpret_cast<const char*>(GetModuleHandleA(nullptr)) + (0x146541ef0ull - 0x140000000ull);
+        const char* state = f4addr::CPtr(f4addr::Get().gfxState); if (!state) return false;
         const char* data = *(const char* const*)(state + 0x140); UINT count = *(const UINT*)(state + 0x150);
         pick->count = (int)count; pick->picked = -1;
         if (!data || count > 64) return false;
@@ -3894,7 +3901,7 @@ static void SceneCheckInputs(const CameraPick& pick, const CameraRead& cam, cons
     static bool have = false; static int lastPick = -1, lastCount = 0; static double lastSize = 0; static UINT lastW = 0, lastH = 0; static float lastPos[3] = {}; static int said[4] = {};
     double size = 0; for (int r = 0; r < 3; ++r) for (int c = 0; c < 3; ++c) size += (double)cam.viewProj[r * 4 + c] * cam.viewProj[r * 4 + c]; size = sqrt(size);
     const UINT w = RenderW(), h = RenderH(); float now[2] = { 0, 0 }; bool readRatio = false;
-    __try { if (renderTargetManager) { memcpy(now, static_cast<const char*>(renderTargetManager) + 0xf88, sizeof now); readRatio = true; } } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    __try { if (renderTargetManager) { memcpy(now, static_cast<const char*>(renderTargetManager) + f4addr::Get().rtmRatios, sizeof now); readRatio = true; } } __except (EXCEPTION_EXECUTE_HANDLER) {}
     const unsigned long long p = (unsigned long long)g_presentIndex;
     if (have) {
         if (pick.picked != lastPick) { ++g_scCount[4]; if (said[0]++ < 8) Log("scene check: present %llu: the camera entry picked from the game's cache changed, %d of %d -> %d of %d (PosAdjust %.1f %.1f %.1f -> %.1f %.1f %.1f)", p, lastPick, lastCount, pick.picked, pick.count, lastPos[0], lastPos[1], lastPos[2], cam.posAdjust[0], cam.posAdjust[1], cam.posAdjust[2]); }
@@ -4105,7 +4112,7 @@ __declspec(dllexport) void __stdcall F4RHI_Frame(void* rendererData, void* rende
         if (GetEnvironmentVariableA("F4RHI_VIEW", v, sizeof v) && v[0] >= '1' && v[0] <= '9') { on = v[0] - '0'; Log("view: %d from F4RHI_VIEW", on); }
     }
     if (!said) { said = true; Log("F4RHI_Frame: called by the game (renderer data %p, target manager %p)", rendererData, renderTargetManager); }
-    if (renderTargetManager) { const float* r = reinterpret_cast<const float*>(static_cast<const char*>(renderTargetManager) + 0xf88);
+    if (renderTargetManager) { const float* r = reinterpret_cast<const float*>(static_cast<const char*>(renderTargetManager) + f4addr::Get().rtmRatios);
         bool ok = r[0] > 0.3f && r[0] <= 1 && r[1] > 0.3f && r[1] <= 1; g_renderRatio[0] = ok ? r[0] : 1; g_renderRatio[1] = ok ? r[1] : 1; }
     TestSettings(false);
     if (g.mode == 3 && N11_GpuProf()) {   // [gpu4k] F4RHI_GPUPROF: a new frame starts in stage "world"; now and then the game's targets are named again (they are made anew on a resize)
@@ -4122,9 +4129,10 @@ __declspec(dllexport) void __stdcall F4RHI_Frame(void* rendererData, void* rende
     cullglue::CullFrame(rendererData, renderTargetManager);   // F4RHI_CULL: the frame's test if the game gave no mark, the log line
     if (OnMainThread()) {   // game speed (check P8): the application timer's real delta (exe+0x5b5b6d4, seconds) summed per present of the main thread, against the performance counter
         static double game = 0, wallStart = 0; static int n = 0; double nowMs = NowMs(); if (!wallStart) wallStart = nowMs;
-        game += *reinterpret_cast<const float*>(reinterpret_cast<const char*>(GetModuleHandleA(nullptr)) + 0x5b5b6d4);
-        if (g_rampLogUntil > nowMs) {   // console entry `ramplog N` (P8, frame-time bit 2): for N seconds, a line whenever the time multiplier (scaled delta / real delta of the application timer) passes a tenth
-            const char* exe = reinterpret_cast<const char*>(GetModuleHandleA(nullptr)); const float scaled = *reinterpret_cast<const float*>(exe + 0x5b5b6d0), real = *reinterpret_cast<const float*>(exe + 0x5b5b6d4);
+        if (const float* rp = f4addr::Ptr<const float>(f4addr::Get().timerRealDelta)) game += *rp;
+        if (g_rampLogUntil > nowMs) {
+            const float* sp = f4addr::Ptr<const float>(f4addr::Get().timerAppDelta); const float* rp = f4addr::Ptr<const float>(f4addr::Get().timerRealDelta);
+            const float scaled = sp ? *sp : 0.f, real = rp ? *rp : 0.f;
             static int was = -1; static double t0 = 0; if (g_rampLogStart) { was = -1; t0 = nowMs; g_rampLogStart = false; }
             if (real > 0) { const float m = scaled / real; const int step = (int)(m * 20.0f + 0.5f); if (step != was) { Log("ramp: %.3f s after the entry the time multiplier is %.3f", (nowMs - t0) / 1000.0, m); was = step; } }
         }        if (++n == 600) { double wall = (nowMs - wallStart) / 1000.0; Log("game speed: %.3f s of game time in %.3f s (600 presents of the main thread, %.1f a second): ratio %.3f; frame time flags 0x%x, cap %d", game, wall, wall > 0 ? 600 / wall : 0, wall > 0 ? game / wall : 0, g_frameTimeFlags.load(), g_fpsCap.load()); game = 0; n = 0; wallStart = nowMs; }
@@ -4149,16 +4157,17 @@ __declspec(dllexport) void __stdcall F4RHI_Frame(void* rendererData, void* rende
                 Log("render scale: %.6f x %.6f of the output size (steps of 1/1024)", scale, scaleY); } }
         if (scale > 0) {
             PostScalePresent();
-            char* m = static_cast<char*>(renderTargetManager); float* f = reinterpret_cast<float*>(m + 0xf88);
-            if (g_presentIndex % 600 == 50) Log("render scale: before this frame's write: ratios %.3f %.3f, wanted %.3f %.3f, flags %d %d %d %d, pause %d", f[0], f[1], f[2], f[3], m[0xfa4], m[0xfa5], m[0xfa6], m[0xfa7], *(int*)(m + 0xfac));
-            f[0] = f[2] = scale; f[1] = f[3] = scaleY; m[0xfa5] = 1; m[0xfa7] = 1;
+            const auto& ad = f4addr::Get();
+            char* m = static_cast<char*>(renderTargetManager); float* f = reinterpret_cast<float*>(m + ad.rtmRatios);
+            if (g_presentIndex % 600 == 50) Log("render scale: before this frame's write: ratios %.3f %.3f, wanted %.3f %.3f, flags %d %d", f[0], f[1], f[2], f[3], m[ad.rtmHeld], m[ad.rtmDynVp]);
+            f[0] = f[2] = scale; f[1] = f[3] = scaleY; m[ad.rtmHeld] = 1; m[ad.rtmDynVp] = 1;
         }
     }
     if (g.mode == 3) { static int first = 1; auto& b = g_geoBuckets; if (first) { first = 0; b.on = EnvIs("F4RHI_GEOSTATS", "1"); }
         if (b.on && b.packets) { ++b.frames; b.sumPackets += b.packets; b.sumState += b.state.size(); b.sumFull += b.full.size(); b.packets = 0; b.state.clear(); b.full.clear(); } }
     if (g.mode == 3 && rendererData) {   // native mode: frame captures (F4RHI_FRAMESHOTS=1) and the "in the world" line the test script waits for
         static UINT64 lastDraws = 0; static bool inWorld = false;
-        { bool* nvapi = reinterpret_cast<bool*>(reinterpret_cast<char*>(GetModuleHandleA(nullptr)) + 0x61e2ec8); if (*nvapi) { *nvapi = false; Log("native: NvAPI calls switched off (RendererData.bNvAPIInitialized): they take the device as a driver object"); } }
+        { bool* nvapi = f4addr::NvApiInitFlag(); if (nvapi && *nvapi) { *nvapi = false; Log("native: NvAPI calls switched off (RendererData.bNvAPIInitialized): they take the device as a driver object"); } }
         if (g_presentIndex % 60 == 0) { UINT64 d = N11_Draws(), per = (d - lastDraws) / 60; lastDraws = d; if (!inWorld && per > 1200) { inWorld = true; g_worldInViewMs = NowMs(); Log("world: in view (native mode, %llu draws a frame)", per); } }
         if (g_presentIndex % 600 == 0) {   // how the draws reach the layer: as packets from the game's geometry loops, or as Direct3D 11 Draw calls
             static unsigned long long was[4] = {}; unsigned long long now[4]; N11_GeoStats(now); const double f = 600.0;
@@ -4182,7 +4191,7 @@ __declspec(dllexport) void __stdcall F4RHI_Frame(void* rendererData, void* rende
     if (OnMainThread() && g_worldInViewMs) {   // F4RHI_TESTMENU=PauseMenu (test, default off): the pause menu opened without the keyboard N seconds after the world is in view (F4RHI_TESTMENU_AFTER, default 10), a picture 3 s later (f4rhi_shots\testmenu_pause_nn.bmp); it stays open
         static int st = -1; static double after = 10000, openedAt = 0; if (st < 0) { st = EnvIs("F4RHI_TESTMENU", "PauseMenu") ? 1 : 0; char e[16]; if (GetEnvironmentVariableA("F4RHI_TESTMENU_AFTER", e, sizeof e) && atof(e) > 0) after = atof(e) * 1000; }
         const double nowT = NowMs();
-        if (st == 1 && nowT - g_worldInViewMs > after) { st = 2; openedAt = nowT; reinterpret_cast<void (*)()>(reinterpret_cast<char*>(GetModuleHandleA(nullptr)) + 0xb7f980)(); Log("test menu: PauseMenu::TogglePauseMenu called %.0f s after the world came into view (F4RHI_TESTMENU=PauseMenu); a picture follows in 3 s", after / 1000); }
+        if (st == 1 && nowT - g_worldInViewMs > after) { st = 2; openedAt = nowT; if (auto* fn = f4addr::Ptr<void(bool)>(f4addr::Get().fnTogglePauseMenu)) fn(false); Log("test menu: PauseMenu::TogglePauseMenu called %.0f s after the world came into view (F4RHI_TESTMENU=PauseMenu); a picture follows in 3 s", after / 1000); }
         else if (st == 2 && nowT - openedAt > 3000) { st = 3; strncpy_s(g_shotName, "testmenu_pause", _TRUNCATE); Log("test menu: picture testmenu_pause asked for"); }
     }
     IntroSkip("at a present");
@@ -4194,9 +4203,10 @@ __declspec(dllexport) void __stdcall F4RHI_Frame(void* rendererData, void* rende
         static int state = 0; static char menu[512], text[32000]; static double last = 0, loadedAt = 0, menuAt = 0; static unsigned char ring[300]; static int at = 0, slow = 0;
         if (state == 0) { bool m = GetEnvironmentVariableA("F4RHI_CONSOLE_MENU", menu, sizeof menu) != 0, w = GetEnvironmentVariableA("F4RHI_CONSOLE", text, sizeof text) != 0; state = m ? 1 : w ? 2 : 3; }
         if (state < 3 && OnMainThread()) {
-            char* exe = reinterpret_cast<char*>(GetModuleHandleA(nullptr)); double now = NowMs(), dt = now - last; last = now;
-            bool loaded = *reinterpret_cast<void**>(exe + 0x5adb420) && *reinterpret_cast<bool*>(exe + 0x5aa425d);
-            auto run = [exe](char* list) { int n = 0; for (char* c = list; c && *c; ) { char* bar = strchr(c, '|'); if (bar) *bar = 0; if (*c) { reinterpret_cast<void (*)(const char*)>(exe + 0x125b4a0)(c); ++n; } c = bar ? bar + 1 : nullptr; } return n; };
+            const auto& ad = f4addr::Get(); double now = NowMs(), dt = now - last; last = now;
+            auto** wp = f4addr::Ptr<void*>(ad.worldObjPtr); bool* lp = f4addr::Ptr<bool>(ad.bGameLoaded);
+            bool loaded = wp && *wp && lp && *lp;
+            auto run = [&ad](char* list) { int n = 0; auto* fn = f4addr::Ptr<void(const char*)>(ad.fnConsoleCmd); if (!fn) return 0; for (char* c = list; c && *c; ) { char* bar = strchr(c, '|'); if (bar) *bar = 0; if (*c) { fn(c); ++n; } c = bar ? bar + 1 : nullptr; } return n; };
             if (loaded && !loadedAt) loadedAt = now;
             {   // F4RHI_MENUSHOTS=1 (test): two pictures of the main menu, with F4RHI_LOADSCALE off (3 s after game data is loaded) and on (6.5 s after); needs any F4RHI_CONSOLE_MENU
                 static const bool shots = EnvIs("F4RHI_MENUSHOTS", "1"); static int at2 = 0; const double t = loadedAt ? now - loadedAt : 0;
@@ -4281,16 +4291,16 @@ __declspec(dllexport) void __stdcall F4RHI_Frame(void* rendererData, void* rende
                 else if (!strncmp(c, "step ", 5)) {   // "step AHEAD RIGHT UP": the player moved by so many units as seen from where they look (tests)
                     float p[8] = {}, by[3] = {}; char line[96]; sscanf_s(c + 5, "%f %f %f", &by[0], &by[1], &by[2]);
                     if (ReadPlayerPlace(p)) { const float sn = sinf(p[2]), cs = cosf(p[2]); const float to[3] = { p[4] + sn * by[0] + cs * by[1], p[5] + cs * by[0] - sn * by[1], p[6] + by[2] };
-                        for (int k = 0; k < 3; ++k) { snprintf(line, sizeof line, "player.setpos %c %.1f", "xyz"[k], to[k]); reinterpret_cast<void (*)(const char*)>(exe + 0x125b4a0)(line); } Log("console: %s: now at %.1f %.1f %.1f", c, to[0], to[1], to[2]); } }
+                        for (int k = 0; k < 3; ++k) { snprintf(line, sizeof line, "player.setpos %c %.1f", "xyz"[k], to[k]); if (auto* fn = f4addr::Ptr<void(const char*)>(f4addr::Get().fnConsoleCmd)) fn(line); } Log("console: %s: now at %.1f %.1f %.1f", c, to[0], to[1], to[2]); } }
                 else if (!strncmp(c, "burst ", 6)) { BurstAsk(c + 6); holdUntil = now + 1500; }   // burst.inl: N consecutive frames of a part of the picture, and what the ray scene held in each
                 else if (!strcmp(c, "pipboylight")) {   // test: the player's Pip-Boy light (or headlamp) switched without the key: PlayerCharacter::TogglePipboyLight 0x140eb9380 (the sound, ShowPipboyLight(!on, false), the HUD's note), as the game's own handler calls it
-                    void* player = *reinterpret_cast<void**>(exe + 0x5aa4388);
-                    if (player) { reinterpret_cast<void (*)(void*)>(exe + 0xeb9380)(player); Log("console: pipboylight: PlayerCharacter::TogglePipboyLight called; the light is now %s", *reinterpret_cast<void**>(reinterpret_cast<char*>(player) + 0xc38) ? "on" : "off"); }
+                    auto** pp = f4addr::Ptr<void*>(f4addr::Get().playerPtr); void* player = pp ? *pp : nullptr;
+                    if (player && f4addr::Get().fnTogglePipboyLight) { f4addr::Ptr<void(void*)>(f4addr::Get().fnTogglePipboyLight)(player); Log("console: pipboylight: PlayerCharacter::TogglePipboyLight called; the light is now %s", *reinterpret_cast<void**>(reinterpret_cast<char*>(player) + 0xc38) ? "on" : "off"); }
                     else Log("console: pipboylight: no player yet"); }
                 else if (!strncmp(c, "env ", 4)) { char* eq = strchr(c, '='); if (eq) { *eq = 0; SetEnvironmentVariableA(c + 4, eq + 1); Log("console: env %s=%s", c + 4, eq + 1); } }   // test: a tuning switch that is read again while the game runs
                 else if (!strncmp(c, "opt ", 4)) {   // test: "opt F4RHI_NAME=VALUE": a live option changed for this run as the menu would, without writing f4rhi.ini
                     char* eq = strchr(c + 4, '='); if (eq) { *eq = 0; SetEnvironmentVariableA(c + 4, eq + 1); const bool took = OptionApply(0, c + 4, eq + 1); Log("console: opt %s = %s%s", c + 4, eq + 1, took ? "" : " (not a live option)"); } }
-                else if (!strcmp(c, "pausemenu")) { reinterpret_cast<void (*)()>(exe + 0xb7f980)(); Log("console: pausemenu: PauseMenu::TogglePauseMenu called (the menu opens, or closes when it is up, at the next processing of the interface's messages)"); }   // test: the pause menu without the keyboard (F4RHI_MENUSCALE)
+                else if (!strcmp(c, "pausemenu")) { if (auto* fn = f4addr::Ptr<void(bool)>(f4addr::Get().fnTogglePauseMenu)) fn(false); Log("console: pausemenu: PauseMenu::TogglePauseMenu called"); }
                 else if (!strcmp(c, "loaded")) { waitLoad = true; waitLoadEnd = real + 15000; }   // (a load shorter than a second is not seen: after 15 s the list goes on)
                 else if (!strncmp(c, "dlssdump", 8)) { strncpy_s(g_dlssDump, c[8] == ' ' ? c + 9 : "dlss", _TRUNCATE); }   // DLSS's inputs of the next frame as pictures (F4RHI_DlssGame)
                 else if (!strncmp(c, "profile ", 8)) { char* sp = strrchr(c, ' '); double secs = sp > c + 8 ? atof(sp + 1) : 10; if (sp > c + 8) *sp = 0; strncpy_s(prof::label, c + 8, _TRUNCATE); prof::ask = 1; profUntil = now + secs * 1000; holdUntil = profUntil; }
@@ -4334,7 +4344,7 @@ __declspec(dllexport) void __stdcall F4RHI_Frame(void* rendererData, void* rende
                 }
                 else if (!strncmp(c, "lightcensus", 11)) { strncpy_s(g_lightCensusName, c[11] == ' ' ? c + 12 : "", _TRUNCATE); g_lightCensusAsk = 1; Log("console: lightcensus %s (the next frame the lamps' pass runs)", g_lightCensusName); }   // docs/port/rt_lights.md 8
                 else if (!strncmp(c, "measure ", 8)) { char* sp = strrchr(c, ' '); double secs = sp > c + 8 ? atof(sp + 1) : 5; if (sp > c + 8) *sp = 0; strncpy_s(meas.name, c + 8, _TRUNCATE); meas.ms.clear(); meas.kind.clear(); meas.until = now + secs * 1000; meas.on = true; memset(meas.geo, 0, sizeof meas.geo); if (g.mode == 3) N11_GeoStats(meas.geo); meas.stateOnly = g_geoStateOnly; meas.late = scenejobs::g_feed.onFrameThread.load(); meas.lateMs = scenejobs::g_feed.lateSum; }
-                else if (*c) { reinterpret_cast<void (*)(const char*)>(exe + 0x125b4a0)(c); Log("console: %s", c); if (g_frameList) { fprintf(g_frameList, "# %s\n", c); fflush(g_frameList); } }
+                else if (*c) { if (auto* fn = f4addr::Ptr<void(const char*)>(f4addr::Get().fnConsoleCmd)) fn(c); Log("console: %s", c); if (g_frameList) { fprintf(g_frameList, "# %s\n", c); fflush(g_frameList); } }
             }
         }
     }
@@ -4351,7 +4361,7 @@ __declspec(dllexport) void __stdcall F4RHI_Frame(void* rendererData, void* rende
     if (g_shotName[0]) {   // "shot NAME" in the F4RHI_CONSOLE list (in every mode, Direct3D 11 only included)
         // Taken at one fixed step of the game's eight-step temporal jitter (DAT_146541ef4, the largest x of eight frames), so that two shots of a
         // still scene are the same picture and not two phases of the anti-aliasing.
-        static int named = 0, nSeen = 0; static float seen[8]; const float jx = *reinterpret_cast<const float*>(reinterpret_cast<const char*>(GetModuleHandleA(nullptr)) + 0x6541ef4); bool fire = false;
+        static int named = 0, nSeen = 0; static float seen[8]; const float* jxp = f4addr::Ptr<const float>(f4addr::Get().gfxStateOffsetX); const float jx = jxp ? *jxp : 0.f; bool fire = false;
         if (nSeen < 8) seen[nSeen++] = jx; else { float mx = seen[0]; for (float v : seen) if (v > mx) mx = v; fire = jx >= mx || ++nSeen > 24; }
         { static const bool dumps = EnvIs("F4RHI_DLSS_RR_DUMP", "1") || GetEnvironmentVariableA("F4RHI_DUMPRT", nullptr, 0) > 0; if (dumps) fire = g_shotDumped || ++nSeen > 60; g_shotDumped = false; }   // with a dump asked for: the frame that was dumped, whatever its jitter step
         { static const bool any = EnvIs("F4RHI_SHOTANY", "1"); if (any) fire = true; }   // whatever the jitter step: to see what changes with it
@@ -4383,32 +4393,24 @@ __declspec(dllexport) void __stdcall F4RHI_Frame(void* rendererData, void* rende
         was4 = d4;
         if (d6 && !was6) { g_localShadows = !g_localShadows; Log("ray-traced local light shadows %s", g_localShadows ? "on" : "off"); }
         was6 = d6;
-        unsigned char* tiled = reinterpret_cast<unsigned char*>(GetModuleHandleA(nullptr)) + 0x672327c; static int tiledWas = -1;
-        // The flag alone is not enough: the game writes it again every frame while it culls the lights (0x142813990:
-        // on when its setting at 0x1438c9410 is on and the view holds at least DAT_1438c9428 lights), after this point
-        // and before the lights are drawn. So a view with enough lights in it got the tiled pass back, and with it the
-        // game's own ambient and unshadowed lights: found at Faneuil Hall, where the whole picture changed between
-        // facing 84 and 85 degrees. The setting is what has to be held off (F4RHI_TILEDHOLD=0: the flag only, as before).
-        unsigned char* tiledSetting = reinterpret_cast<unsigned char*>(GetModuleHandleA(nullptr)) + 0x38c9410; static int settingWas = -1;
+        unsigned char* tiled = f4addr::Ptr<unsigned char>(f4addr::Get().bTiledLighting); static int tiledWas = -1;
+        unsigned char* tiledSetting = f4addr::Ptr<unsigned char>(f4addr::Get().iniTiledLighting); static int settingWas = -1;
         static const bool holdSetting = !EnvIs("F4RHI_TILEDHOLD", "0"); static long tiledSeen = 0, tiledFrames = 0;
-        if (Bridged() && !BadRead(tiled, 1) && !BadRead(tiledSetting, 1)) {
+        if (Bridged() && tiledSetting && !BadRead(tiledSetting, 1)) {
             if (g_localShadows || g_ambientOcclusion || (RtNextFlags() & 8)) {
-                if (*tiled) { ++tiledSeen; if (tiledWas < 0) { tiledWas = *tiled; Log("local lights: the game's tiled lighting was on; held off while ray-traced local shadows or ambient occlusion are on"); } *tiled = 0; }
+                if (tiled && !BadRead(tiled, 1) && *tiled) { ++tiledSeen; if (tiledWas < 0) { tiledWas = *tiled; Log("local lights: the game's tiled lighting was on; held off while ray-traced local shadows or ambient occlusion are on"); } *tiled = 0; }
                 if (holdSetting && *tiledSetting) { if (settingWas < 0) { settingWas = *tiledSetting; Log("local lights: the game's tiled lighting setting was %d; held at 0 so that the light culling cannot turn the tiled pass back on", settingWas); } *tiledSetting = 0; }
                 if (++tiledFrames % 600 == 0) { Log("local lights: the game's tiled lighting flag was found set on %ld of the last 600 frames%s", tiledSeen, holdSetting ? "" : " (the game drew those with its tiled pass; F4RHI_TILEDHOLD=0)"); tiledSeen = 0; }
             }
             else {
-                if (tiledWas > 0) { *tiled = (unsigned char)tiledWas; tiledWas = -1; Log("local lights: tiled lighting back on"); }
+                if (tiled && tiledWas > 0) { *tiled = (unsigned char)tiledWas; tiledWas = -1; Log("local lights: tiled lighting back on"); }
                 if (settingWas > 0) { *tiledSetting = (unsigned char)settingWas; settingWas = -1; }
             }
         }
-        // F4RHI_SAO=0: the game's own screen-space ambient obscurance (DrawWorld::ImagespaceSAO 0x142851540) is held off
-        // through its setting, bSAOEnable:Display (the value of the setting object at 0x1438c9b20), for this run only.
-        // Nothing is written to the user's files. For comparing the picture and the GPU time with and without it.
         {   static const bool saoOff = EnvIs("F4RHI_SAO", "0");
             if (saoOff && Bridged()) {
-                unsigned char* sao = reinterpret_cast<unsigned char*>(GetModuleHandleA(nullptr)) + 0x38c9b28; static bool said = false;
-                if (!BadRead(sao, 1) && *sao) { if (!said) { said = true; Log("ambient obscurance: the game's own (bSAOEnable:Display) was %d; held at 0 (F4RHI_SAO=0)", *sao); } *sao = 0; }
+                unsigned char* sao = f4addr::Ptr<unsigned char>(f4addr::Get().iniSaoEnable); static bool said = false;
+                if (sao && !BadRead(sao, 1) && *sao) { if (!said) { said = true; Log("ambient obscurance: the game's own (bSAOEnable:Display) was %d; held at 0 (F4RHI_SAO=0)", *sao); } *sao = 0; }
             }
         }
     }
@@ -4418,8 +4420,8 @@ __declspec(dllexport) void __stdcall F4RHI_Frame(void* rendererData, void* rende
         // keeps running, and does not open its pause menu, when its window loses the keyboard
         static int always = -1; if (always < 0) always = EnvIs("F4RHI_ALWAYSACTIVE", "1") ? 1 : 0;
         if (always == 1) {
-            char* setting = reinterpret_cast<char*>(GetModuleHandleA(nullptr)) + 0x378e610;   // SettingT at 0x14378e610: value at +8, name at +0x10
-            int r = HoldSettingOn(setting, "bAlwaysActive:General");
+            char* setting = f4addr::Ptr<char>(f4addr::Get().iniSettingObj378e610);
+            int r = setting ? HoldSettingOn(setting, "bAlwaysActive:General") : -9;
             if (r == 1) Log("bAlwaysActive:General switched on (F4RHI_ALWAYSACTIVE)");
             if (r < 0) { always = 0; Log("F4RHI_ALWAYSACTIVE: the setting was not found where expected (%d); left alone", r); }
         }
@@ -4573,8 +4575,8 @@ static float g_fogFar = 1, g_fogBright = 1;
 static float g_air = 0, g_airFog[24]; static UINT64 g_airFogAt = 0;
 static void FogConstants(void* data)
 {
-    static const unsigned char* const interior = reinterpret_cast<const unsigned char*>(GetModuleHandleA(nullptr)) + 0x6721bc4;
-    if (g_fogFar >= 0.999f && g_fogBright == 1 && !(g_air > 0)) return; __try { if (*interior) return; } __except (EXCEPTION_EXECUTE_HANDLER) { return; }
+    const unsigned char* const interior = f4addr::Ptr<const unsigned char>(f4addr::Get().bInterior);
+    if (g_fogFar >= 0.999f && g_fogBright == 1 && !(g_air > 0)) return; __try { if (interior && *interior) return; } __except (EXCEPTION_EXECUTE_HANDLER) { return; }
     float* range = static_cast<float*>(data) + 41 * 4; const float x = range[0], z = range[2];
     if (g_air > 0 && x > 0) { memcpy(g_airFog, range, sizeof g_airFog); for (int row = 1; row <= 4; ++row) for (int i = 0; i < 3; ++i) g_airFog[row * 4 + i] *= g_fogBright; g_airFogAt = g_presentIndex + 1; }
     range[0] = x * g_fogFar; range[2] = z * g_fogFar;
@@ -4619,9 +4621,8 @@ static float g_texRangeBrake = 1;   // (VramTick)
 static void TexRangeTick()   // once a frame
 {
     static UINT64 at = 0; static float brake = 1; if (at && g_presentIndex - at < 30 && brake == g_texRangeBrake) return; at = g_presentIndex; brake = g_texRangeBrake;
-    static float base[2]; static float now = 1; char* const exe = reinterpret_cast<char*>(GetModuleHandleA(nullptr));
-    __try {
-        float* const range = reinterpret_cast<float*>(exe + 0x5ac65a8);
+    static float base[2]; static float now = 1; float* const range = f4addr::Ptr<float>(f4addr::Get().texRangeFloat);
+    if (range) __try {
         if (!base[0]) { if (!(range[0] > 0 && range[1] >= range[0] && range[1] < 1e6f)) return; base[0] = range[0]; base[1] = range[1]; }   // (zero until the game has set them)
         char e[32]; const float v = f4opt::Env("F4RHI_TEX_RANGE", e, sizeof e) ? (float)atof(e) : 1.0f, n = (v >= 1 && v <= 40 ? v : 1.0f) * brake;
         if (n != now) { now = n; range[0] = base[0] * n; range[1] = base[1] * n; static int said = 0; if (said++ < 60) Log("textures (F4RHI_TEX_RANGE%s): whole within %.0f units, half within %.0f (the game's %.0f and %.0f)", brake != 1 ? ", video memory near its ceiling" : "", range[0], range[1], base[0], base[1]); }
@@ -4629,8 +4630,9 @@ static void TexRangeTick()   // once a frame
     static int stats = -1; if (stats < 0) { char e[8]; stats = GetEnvironmentVariableA("F4RHI_TEX_STATS", e, sizeof e) ? atoi(e) : 0; }
     static int turn = 0; if (stats <= 0 || (++turn & 1)) return;
     int level[4] = {}, up = 0, down = 0, listed = 0;   // (the list is the game's and is walked without its lock: for measuring only)
-    __try {
-        for (const char* p = *reinterpret_cast<char* const*>(exe + 0x5c08f60); p && listed < 200000; p = *reinterpret_cast<char* const*>(p + 0x28)) {
+    char* const* headP = f4addr::Ptr<char* const>(f4addr::Get().texListHeadPtr);
+    if (headP) __try {
+        for (const char* p = *headP; p && listed < 200000; p = *reinterpret_cast<char* const*>(p + 0x28)) {
             ++listed; const UINT flags = *reinterpret_cast<const UINT*>(p + 0x18); const char* tex = *reinterpret_cast<char* const*>(p + 0x38);
             if (!tex) continue; const int is = (unsigned char)tex[0x3d], want = (unsigned char)p[0x40]; if (!(flags & 0x40) && !is) continue;
             ++level[is > 3 ? 3 : is]; if (flags & 0x10) { if (want < is) ++up; else if (want > is) ++down; }
@@ -4664,10 +4666,10 @@ static void VramTick()   // once a frame
     if (used > first && now - stepAt > 1000 && g_texRangeBrake > 0.4f) { g_texRangeBrake = g_texRangeBrake * 0.85f < 0.4f ? 0.4f : g_texRangeBrake * 0.85f; stepAt = now; }
     else if (used < first - 1024 && now - stepAt > 4000 && g_texRangeBrake < 1) { g_texRangeBrake = g_texRangeBrake * 1.1f > 0.98f ? 1.0f : g_texRangeBrake * 1.1f; stepAt = now; }
     g_vramBrake = now < hardUntil ? 2 : g_texRangeBrake < 1 ? 1 : 0;
-    char* const exe = reinterpret_cast<char*>(GetModuleHandleA(nullptr)); static float speed = -1;
-    __try {
-        float* const least = reinterpret_cast<float*>(exe + 0x3791ea8);
-        if (g_vramBrake == 2) { if (speed < 0) { if (!(*least >= 0 && *least < 1e7f)) return; speed = *least; } *least = -1; *reinterpret_cast<unsigned char*>(exe + 0x5ac65dc) = 1; }
+    static float speed = -1;
+    float* const least = f4addr::Ptr<float>(f4addr::Get().iniTexLeastSpeed); unsigned char* const brakeFlag = f4addr::Ptr<unsigned char>(f4addr::Get().texBrakeFlag);
+    if (least && brakeFlag) __try {
+        if (g_vramBrake == 2) { if (speed < 0) { if (!(*least >= 0 && *least < 1e7f)) return; speed = *least; } *least = -1; *brakeFlag = 1; }
         else if (speed >= 0) { *least = speed; speed = -1; }
     } __except (EXCEPTION_EXECUTE_HANDLER) { return; }
     static int said = 0; if (g_vramBrake != was && said++ < 60) Log("video memory: texture brake %d -> %d: %d MB in use (and %llu MB of empty room in the heaps), ceiling %d, distances x %.2f", was, g_vramBrake, used, empty >> 20, ceiling, g_texRangeBrake);
@@ -4703,14 +4705,14 @@ static bool WaveLook(float w[4])
         if (now != on) Log("water: waves (F4RHI_WAVES) %s: %.0f units crest to trough, longest %.0f", now ? "on" : "off", v[0], v[1]);
         on = now;
     }
-    if (seen != g_presentIndex) { const float dt = *reinterpret_cast<const float*>(reinterpret_cast<const char*>(GetModuleHandleA(nullptr)) + 0x5b5b6d4); seen = g_presentIndex; if (dt > 0 && dt < 0.25f) seconds += dt; }
+    if (seen != g_presentIndex) { const float* dtp = f4addr::Ptr<const float>(f4addr::Get().timerRealDelta); const float dt = dtp ? *dtp : 0.f; seen = g_presentIndex; if (dt > 0 && dt < 0.25f) seconds += dt; }
     w[0] = (float)fmod(seconds, 36000.0); w[1] = v[0]; w[2] = v[1]; w[3] = v[2]; return on != 0;
 }
 static bool InCommonwealth()      // the player's cell belongs to world space 0000003C
 {
     static UINT64 at = 0; static UINT id = ~0u; if (id != ~0u && g_presentIndex - at < 30) return id == 0x3C;
     at = g_presentIndex; UINT now = 0;
-    __try { const char* player = *reinterpret_cast<const char* const*>(reinterpret_cast<const char*>(GetModuleHandleA(nullptr)) + 0x5aa4388);
+    __try { const auto* pp = f4addr::Ptr<const char* const>(f4addr::Get().playerPtr); const char* player = pp ? *pp : nullptr;
         const char* cell = player ? *reinterpret_cast<const char* const*>(player + 0xb8) : nullptr; const char* world = cell ? *reinterpret_cast<const char* const*>(cell + 0xc8) : nullptr;
         if (world) now = *reinterpret_cast<const UINT*>(world + 0x14); } __except (EXCEPTION_EXECUTE_HANDLER) { now = 0; }
     if (now != id) Log("water: world space %08X", now);
@@ -4730,8 +4732,8 @@ static void FwdSet(const RayViewArgs& ray)
     c.bias = fw.bias; c.biasSlope = fw.slope; c.rayLength = 1e6f; c.maxDistance = fw.maxDist;
     c.floorLighting = fw.floorLighting; c.floorEffect = fw.floorEffect; c.floorWater = fw.floorWater;
     if (WaterLook(c.water)) c.flags |= fwd::FLAG_WATER;
-    { static const unsigned char* const interior = reinterpret_cast<const unsigned char*>(GetModuleHandleA(nullptr)) + 0x6721bc4;
-      c.waterBend = g_waterBend; const bool waves = WaveLook(c.wave) && !*interior; g_wavesOn = waves; if (waves) c.flags |= fwd::FLAG_WAVES | (InCommonwealth() ? fwd::FLAG_RIVER : 0); }
+    { static const unsigned char* const interior = f4addr::Ptr<const unsigned char>(f4addr::Get().bInterior);
+      c.waterBend = g_waterBend; const bool waves = WaveLook(c.wave) && !(interior && *interior); g_wavesOn = waves; if (waves) c.flags |= fwd::FLAG_WAVES | (InCommonwealth() ? fwd::FLAG_RIVER : 0); }
     const UINT block = fw.next++ % kFwdBlocks; memcpy(fw.at + block * 256, &c, sizeof c);
     N11_SetExtra(fwd::SLOT_SCENE, scene.tlasAddress);
     N11_SetExtra(fwd::SLOT_INSTANCES, glass ? scene.instBuffer->GetGPUVirtualAddress() : 0);
@@ -4760,8 +4762,8 @@ __declspec(dllexport) int __cdecl F4RHI_SunShadows(int stage, void* rendererData
         g_sunKind = 1; if (!supplying) return 0;
         // A frame with focused shadow lights (the game's count, DAT_1467231d0): left alone unless the plan has bit 16. A game
         // built before that bit does not ask on such a frame at all; one built after ignores an answer without it.
-        if (!(plan & 16)) { static const unsigned* const focus = reinterpret_cast<const unsigned*>(reinterpret_cast<const char*>(GetModuleHandleA(nullptr)) + 0x67231d0);
-            static unsigned long long kept = 0; if (ReadableUint(focus)) { if (kept++ % 1200 == 0) Log("sun cascades: frames with focused shadow lights keep their cascades (plan %d has no 16); %llu so far", plan, kept); --yes; return 0; } }
+        if (!(plan & 16)) { static const unsigned* const focus = f4addr::Ptr<const unsigned>(f4addr::Get().focusedShadowLights);
+            static unsigned long long kept = 0; if (focus && ReadableUint(focus)) { if (kept++ % 1200 == 0) Log("sun cascades: frames with focused shadow lights keep their cascades (plan %d has no 16); %llu so far", plan, kept); --yes; return 0; } }
         // Plan 15 (7 + 8): as 7, but every fourth frame the cascades are still accumulated (answer 5), which is how the ray
         // tracing scene hears of casters the camera does not see; an instance is kept 4 frames after it was last shown.
         // Bit 64: while the caster feed runs (F4RHI_CASTERS=1 and the game's geometry hooks are heard: sun\casters.inl) it is
@@ -4780,8 +4782,9 @@ __declspec(dllexport) int __cdecl F4RHI_SunShadows(int stage, void* rendererData
     }
     if (stage == 0) FwdClear();
     if (stage == 0) {   // a frame on which the game did not ask stage 2 first: which of its conditions kept it from asking (logged now and then)
-        if (g_sunAskedAt != g_presentIndex + 1) { static unsigned long long n = 0; if (n++ % 1200 == 100) { const char* exe = reinterpret_cast<const char*>(GetModuleHandleA(nullptr));
-            Log("sun cascades: not asked on %llu frames so far; now: focused shadow lights %u, batched culling %d, sun not drawn %d, sun shadows on %d", n, *reinterpret_cast<const unsigned*>(exe + 0x67231d0), (int)*(exe + 0x384e778), (int)*(exe + 0x6721f58), (int)*(exe + 0x38c938c)); } }
+        if (g_sunAskedAt != g_presentIndex + 1) { static unsigned long long n = 0; if (n++ % 1200 == 100) { const auto& ad = f4addr::Get();
+            auto* fp = f4addr::Ptr<const unsigned>(ad.focusedShadowLights); auto* bp = f4addr::Ptr<const char>(ad.iniBatchedCulling); auto* np2 = f4addr::Ptr<const char>(ad.bSunNotDrawn); auto* sp = f4addr::Ptr<const char>(ad.iniSunShadowsOn);
+            Log("sun cascades: not asked on %llu frames so far; now: focused shadow lights %u, batched culling %d, sun not drawn %d, sun shadows on %d", n, fp ? *fp : 0u, bp ? (int)*bp : -1, np2 ? (int)*np2 : -1, sp ? (int)*sp : -1); } }
         return 1;
     }
     if (!rendererData || !renderTargetManager) return 0;
@@ -5037,7 +5040,7 @@ __declspec(dllexport) int __cdecl F4RHI_LocalLights(int stage, void* lights, int
         ll.count = n; ll.forPresent = g_presentIndex + 1; ll.ms += NowMs() - t0; ll.lightsSum += n;
         static UINT64 countedPresent = ~0ull; bool newFrame = countedPresent != g_presentIndex; if (newFrame) { countedPresent = g_presentIndex; ++ll.frames; }   // the pass runs twice a frame: plain lights, then shadow-casting ones
         if (newFrame && ll.frames % 600 == 30) { Log("local lights: %.1f lights a frame traced, %.1f drawn through the mask, %.2f ms a frame for the trace pass (%ld frames); tiled lighting flag %d",
-            (double)ll.lightsSum / 600, (double)ll.drawn / 600, ll.ms / 600, ll.frames, (int)*((const unsigned char*)GetModuleHandleA(nullptr) + 0x672327c)); ll.ms = 0; ll.lightsSum = 0; ll.drawn = 0; }
+            (double)ll.lightsSum / 600, (double)ll.drawn / 600, ll.ms / 600, ll.frames, f4addr::Ptr<const unsigned char>(f4addr::Get().bTiledLighting) ? (int)*f4addr::Ptr<const unsigned char>(f4addr::Get().bTiledLighting) : -1); ll.ms = 0; ll.lightsSum = 0; ll.drawn = 0; }
         return 1;
     }
     if (ll.forPresent != g_presentIndex + 1 || !ll.ok) return 0;
@@ -5246,7 +5249,7 @@ struct CameraMore { float viewMat[16]; float unjittered[16]; };
 static bool ReadCameraMore(int entry, CameraMore* o)   // the same cache entry ReadCameraCache picked: its view matrix (+0x50) and unjittered view-projection (+0x110)
 {
     __try {
-        const char* state = reinterpret_cast<const char*>(GetModuleHandleA(nullptr)) + (0x146541ef0ull - 0x140000000ull);
+        const char* state = f4addr::CPtr(f4addr::Get().gfxState); if (!state) return false;
         const char* data = *(const char* const*)(state + 0x140); const UINT count = *(const UINT*)(state + 0x150);
         if (!data || entry < 0 || (UINT)entry >= count) return false;
         const char* e = data + (size_t)entry * 0x250; memcpy(o->viewMat, e + 0x50, 64); memcpy(o->unjittered, e + 0x110, 64);
@@ -5260,15 +5263,15 @@ struct LightRead2 { float sun[3]; float amb[4][3]; bool interior; };
 static bool ReadSunAndAmbient(LightRead2* o)
 {
     __try {
-        const char* exe = reinterpret_cast<const char*>(GetModuleHandleA(nullptr));
+        const auto& ad = f4addr::Get();
         o->sun[0] = o->sun[1] = o->sun[2] = 0;
-        const char* node = *(const char* const*)(exe + (0x146721b70ull - 0x140000000ull));
-        const char* light = node ? *(const char* const*)(node + 0x1f8) : nullptr; const char* ni = light ? *(const char* const*)(light + 0xb8) : nullptr;
+        const auto* np = f4addr::Ptr<const char* const>(ad.shadowSceneNodePtr); const char* node = np ? *np : nullptr;
+        const char* light = node ? *(const char* const*)(node + ad.ssnSunLightOff) : nullptr; const char* ni = light ? *(const char* const*)(light + 0xb8) : nullptr;
         if (ni) { const float* d = (const float*)(ni + 0x12c); const float dim = *(const float*)(ni + 0x144);
                   for (int i = 0; i < 3; ++i) { const float v = d[i] > 0 && d[i] < 64 ? powf(d[i], 2.2f) * dim : 0; o->sun[i] = v >= 0 && v < 1000 ? v : 0; } }
-        const float* m = (const float*)(exe + (0x146721c30ull - 0x140000000ull));
+        const float* m = f4addr::Ptr<const float>(ad.sunMatrix); if (!m) return false;
         for (int r = 0; r < 4; ++r) for (int c = 0; c < 3; ++c) { const float v = m[r * 4 + c]; if (!(v > -1000 && v < 1000)) return false; o->amb[r][c] = v; }
-        o->interior = *(exe + (0x146721bc4ull - 0x140000000ull)) != 0;
+        const auto* ip = f4addr::Ptr<const unsigned char>(ad.bInterior); o->interior = ip && *ip != 0;
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
@@ -5301,7 +5304,7 @@ static bool LightFactsRead(const void* bl, bool shadow, LightRaw* o)
         { const float* d = (const float*)(ni + 0x12c); const float dimmer = *(const float*)(ni + 0x144), fade = *(const float*)(b + 0x10); const float k = dimmer >= 0 && dimmer < 1000 && fade >= 0 && fade < 1000 ? dimmer * fade : 0;
           for (int i = 0; i < 3; ++i) o->color[i] = d[i] >= 0 && d[i] < 1000 ? powf(d[i], 2.2f) * k : 0;
           f.intensity = 0.2126f * o->color[0] + 0.7152f * o->color[1] + 0.0722f * o->color[2]; }
-        const char* player = *(const char* const*)(exe + (0x145aa4388ull - 0x140000000ull));
+        const auto* pp = f4addr::Ptr<const char* const>(f4addr::Get().playerPtr); const char* player = pp ? *pp : nullptr;
         if (player && *(const void* const*)(player + 0xc38) == bl) f.playerLight = true;
         const char* p = *(const char* const*)(ni + 0x28); f.parentKnown = p != nullptr; const char* root = nullptr; const char* ref = nullptr;
         for (int depth = 0; p && depth < 48; ++depth) {
@@ -5325,7 +5328,7 @@ static bool LightFactsRead(const void* bl, bool shadow, LightRaw* o)
             }
         }
         // what hangs under the owner's root beside the light: the caller looks each up among the scene's drawn shapes
-        const char* const nodeVt = exe + (0x142e14818ull - 0x140000000ull); const char* const fadeVt = exe + (0x143085ee8ull - 0x140000000ull);
+        const char* const nodeVt = f4addr::CPtr(f4addr::Get().vtNiNode); const char* const fadeVt = f4addr::CPtr(f4addr::Get().vtBSFadeNode);
         const char* stack[32]; int sp = 0, visited = 0; stack[sp++] = root;
         while (sp && visited < 96) {
             const char* node = stack[--sp]; ++visited;
@@ -5501,7 +5504,7 @@ static UINT EmissiveAppend(rtp::Light* lights, UINT n, UINT room, const float* p
 // The cell the player is in (PlayerCharacter +0xb8 -> TESObjectCELL, form id +0x14): the census runs once for each.
 static UINT LightCensusCell()
 {
-    __try { const char* player = *(const char* const*)(reinterpret_cast<const char*>(GetModuleHandleA(nullptr)) + (0x145aa4388ull - 0x140000000ull)); if (!player) return 0;
+    __try { const auto* pp = f4addr::Ptr<const char* const>(f4addr::Get().playerPtr); const char* player = pp ? *pp : nullptr; if (!player) return 0;
             const char* cell = *(const char* const*)(player + 0xb8); return cell ? *(const UINT*)(cell + 0x14) : 0; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
@@ -5532,8 +5535,8 @@ static int ReadLights(rtp::Light* out, const float* posAdjust, int mode, long* b
 {
     int n = 0;
     __try {
-        const char* exe = reinterpret_cast<const char*>(GetModuleHandleA(nullptr));
-        const char* node = *(const char* const*)(exe + (0x146721b70ull - 0x140000000ull)); if (!node) return 0;
+        const auto* np = f4addr::Ptr<const char* const>(f4addr::Get().shadowSceneNodePtr);
+        const char* node = np ? *np : nullptr; if (!node) return 0;
         if (*(const volatile UINT*)(node + 0x1d0 + 4)) return -1;
         for (int list = mode == 1 ? 1 : 0; list < 2; ++list) {
             const char* const* data = *(const char* const* const*)(node + (list ? 0x170 : 0x158)); const UINT count = *(const UINT*)(node + (list ? 0x170 : 0x158) + 0x10);
@@ -5583,7 +5586,7 @@ static int ReadLights(rtp::Light* out, const float* posAdjust, int mode, long* b
 // (ImageSpaceManager, the pointer at 0x1467220e8, +0x98: BSDFLightShader::SetupGeometry 0x1428c0780).
 static float ReadSunImageScale()
 {
-    __try { const char* mgr = *(const char* const*)(reinterpret_cast<const char*>(GetModuleHandleA(nullptr)) + (0x1467220e8ull - 0x140000000ull));
+    __try { const auto* mp = f4addr::Ptr<const char* const>(f4addr::Get().imageSpaceMgrPtr); const char* mgr = mp ? *mp : nullptr;
             if (!mgr) return 1; const float v = *(const float*)(mgr + 0x98); return v > 0 && v < 100 ? v : 1.0f; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return 1; }
 }
@@ -6120,15 +6123,25 @@ static int LightShadowsFrameData(rtp::Constants* c)
 {
     int source = 0;
     __try {
-        const char* exe = reinterpret_cast<const char*>(GetModuleHandleA(nullptr));
-        const float* h = (const float*)(exe + (0x1438c4d60ull - 0x140000000ull));   // six floats 0x18 apart (f4blk_141d10000_1_f2.cpp: HairLightingShift, HairLightingParams)
-        c->hairScale[0] = h[0]; c->hairScale[1] = h[6]; c->hairScale[2] = h[18]; c->hairScale[3] = h[24]; c->hairShift[0] = h[12]; c->hairShift[1] = h[30]; c->hairShift[2] = c->hairShift[3] = 0;
+        const auto& ad = f4addr::Get(); const char* exe = f4addr::ExeBase();
+        if (const float* h = f4addr::Ptr<const float>(ad.hairLightingParams)) {
+            c->hairScale[0] = h[0]; c->hairScale[1] = h[6]; c->hairScale[2] = h[18]; c->hairScale[3] = h[24]; c->hairShift[0] = h[12]; c->hairShift[1] = h[30]; c->hairShift[2] = c->hairShift[3] = 0;
+        }
         float m[16];
-        const char* ctx[2] = { static_cast<const char*>(GameThreadLocal(exe, 0x146a8cb20ull - 0x140000000ull)), *(const char* const*)(exe + (0x1461ddc68ull - 0x140000000ull)) };
+        const char* tlsCtx = nullptr;
+        if (ad.version == 111 && ad.tlsIndex && ad.tlsContextOff) {
+            const DWORD idx = *f4addr::Ptr<const DWORD>(ad.tlsIndex);
+            char** blocks = reinterpret_cast<char**>(__readgsqword(0x58));
+            if (blocks && idx <= 1088 && blocks[idx]) tlsCtx = *reinterpret_cast<const char* const*>(blocks[idx] + ad.tlsContextOff);
+        } else if (ad.tlsIndex) {
+            tlsCtx = static_cast<const char*>(GameThreadLocal(exe, ad.tlsIndex));
+        }
+        const auto* mainCtxP = f4addr::Ptr<const char* const>(ad.mainContextPtr);
+        const char* ctx[2] = { tlsCtx, mainCtxP ? *mainCtxP : nullptr };
         for (int i = 0; i < 2 && !source; ++i) { if (!ctx[i]) continue; memcpy(m, ctx[i] + kContextShadowState + 0x8a0, 64); if (FpMatrixUsable(m)) source = 1 + i; }
         if (!source) {
-            const void* fpCamera = *(void* const*)(exe + (0x1467232f8ull - 0x140000000ull));
-            const char* state = exe + (0x146541ef0ull - 0x140000000ull); const char* data = *(const char* const*)(state + 0x140); const UINT count = *(const UINT*)(state + 0x150);
+            const auto* fpp = f4addr::Ptr<void* const>(ad.fpCameraPtr); const void* fpCamera = fpp ? *fpp : nullptr;
+            const char* state = f4addr::CPtr(ad.gfxState); const char* data = state ? *(const char* const*)(state + 0x140) : nullptr; const UINT count = state ? *(const UINT*)(state + 0x150) : 0;
             if (fpCamera && data && count <= 64) for (UINT i = 0; i < count && !source; ++i) {
                 const char* e = data + (size_t)i * 0x250; if (*(void* const*)(e + 0x238) != fpCamera) continue;
                 float p[16]; memcpy(p, e + 0x90, 64); double pd[16], inv[16]; bool ok = true; for (int k = 0; k < 16; ++k) { if (!(p[k] > -1e6f && p[k] < 1e6f)) ok = false; pd[k] = p[k]; }
@@ -6946,14 +6959,15 @@ static void UpCamera(const FgCam& c)   // F4RHI_UPSCALER: the lens for FSR, from
 static bool FgReadCamera(int entry, FgCam* o)
 {
     __try {
-        const char* exe = reinterpret_cast<const char*>(GetModuleHandleA(nullptr));
-        const char* state = exe + (0x146541ef0ull - 0x140000000ull);
+        const auto& ad = f4addr::Get();
+        const char* state = f4addr::CPtr(ad.gfxState); if (!state) return false;
         const char* data = *(const char* const*)(state + 0x140); const UINT count = *(const UINT*)(state + 0x150);
         if (!data || entry < 0 || (UINT)entry >= count) return false;
         const char* e = data + (size_t)entry * 0x250;
         memcpy(o->up, e + 0x20, 12); memcpy(o->right, e + 0x30, 12); memcpy(o->dir, e + 0x40, 12); o->dir[3] = 0;
         memcpy(o->view, e + 0x50, 64); memcpy(o->unjittered, e + 0x110, 64); memcpy(o->pos, e + 0x210, 12);
-        o->nearZ = *(const float*)(exe + (0x14672325cull - 0x140000000ull)); o->farZ = *(const float*)(exe + (0x146723260ull - 0x140000000ull));
+        const float* np = f4addr::Ptr<const float>(ad.nearZ); const float* fp = f4addr::Ptr<const float>(ad.farZ);
+        o->nearZ = np ? *np : 15.0f; o->farZ = fp ? *fp : 353840.0f;
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
@@ -6963,11 +6977,13 @@ static bool FgReadCamera(int entry, FgCam* o)
 static int FgPausedOrLoading()
 {
     __try {
-        const char* exe = reinterpret_cast<const char*>(GetModuleHandleA(nullptr));
-        const char* ui = *(const char* const*)(exe + (0x1458d0898ull - 0x140000000ull)); const char* mainObject = *(const char* const*)(exe + (0x145aa4278ull - 0x140000000ull));
-        if (ui && (*(const UINT*)(ui + 0x1e0) != 0 || *(const unsigned char*)(ui + 0x1f0) != 0)) return 1;
+        const auto& ad = f4addr::Get();
+        const auto* uip = f4addr::Ptr<const char* const>(ad.uiPtr); const auto* mp = f4addr::Ptr<const char* const>(ad.mainObjPtr);
+        const char* ui = uip ? *uip : nullptr; const char* mainObject = mp ? *mp : nullptr;
+        if (ui && (*(const UINT*)(ui + ad.uiPauseCountOff) != 0 || *(const UINT*)(ui + ad.uiFreezeCountOff) != 0)) return 1;
         if (mainObject && *(const unsigned char*)(mainObject + 0x2a) != 0) return 1;
-        if (*(const unsigned char*)(exe + (0x1465422a1ull - 0x140000000ull)) != 0 || *(const unsigned char*)(exe + (0x145adbe0full - 0x140000000ull)) != 0) return 1;
+        const auto* rfp = f4addr::Ptr<const unsigned char>(ad.gfxStateResetFlag); const auto* lsp = f4addr::Ptr<const unsigned char>(ad.bLoadingScreen);
+        if ((rfp && *rfp != 0) || (lsp && *lsp != 0)) return 1;
         return 0;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
@@ -7402,7 +7418,7 @@ __declspec(dllexport) int __cdecl F4RHI_DlssGame(void* rendererData, void* rende
     a.jitterX = offsetX * 0.5f * in.Width * sign; a.jitterY = -offsetY * 0.5f * in.Height * sign;
     // The engine's dynamic resolution (held by F4RHI_RENDERSCALE) draws the scene into the top-left ratio x size of its targets:
     // that rectangle is DLSS's input and the whole destination its output. Motion vectors are fractions of the rectangle.
-    { const float* ratio = reinterpret_cast<const float*>(static_cast<const char*>(renderTargetManager) + 0xf88);
+    { const float* ratio = reinterpret_cast<const float*>(static_cast<const char*>(renderTargetManager) + f4addr::Get().rtmRatios);
       if (ratio[0] > 0.3f && ratio[0] < 1 && ratio[1] > 0.3f && ratio[1] < 1) { a.renderWidth = (unsigned)floorf(in.Width * ratio[0]); a.renderHeight = (unsigned)floorf(in.Height * ratio[1]); } }
     a.mvScaleX = (float)(a.renderWidth ? a.renderWidth : in.Width); a.mvScaleY = (float)(a.renderHeight ? a.renderHeight : in.Height);
     // Create flags. The motion vectors are one per render pixel, in the same top-left rectangle as the colour (target 32 is
@@ -7842,8 +7858,8 @@ static void IntroSkip(const char* where)
     static const bool on = !EnvIs("F4RHI_SKIPINTRO", "0"); static int calls = 0, said = 0;
     if (!on || calls > 4000) return;
     ++calls;
-    char** text = reinterpret_cast<char**>(reinterpret_cast<char*>(GetModuleHandleA(nullptr)) + 0x378a840);
-    if (IsBadReadPtr(text, sizeof *text) || !*text || IsBadReadPtr(*text, 1) || !**text) return;
+    char** text = f4addr::Ptr<char*>(f4addr::Get().iniIntroSequenceVal);
+    if (!text || IsBadReadPtr(text, sizeof *text) || !*text || IsBadReadPtr(*text, 1) || !**text) return;
     char was[96]; strncpy_s(was, *text, _TRUNCATE);
     static char empty[8] = {};
     MEMORY_BASIC_INFORMATION mi = {};   // the text as the game ships it lies in the executable's read-only data: then the pointer is changed, not the text (IsBadWritePtr would raise a fault the log records)
@@ -7863,7 +7879,7 @@ BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID)
         // Before anything else reads a switch. g_frameTimeFlags was initialised from the environment before DllMain ran:
         // read again now that F4RHI_FRAMETIME may have been given its play value.
         const bool defaults = f4opt::StartDefaults(); g_frameTimeFlags.store(FrameTimeEnv());
-        Log("f4rhi loaded"); Log(defaults ? "defaults: the play configuration is built in (a switch set in the environment or in f4rhi.ini wins; F4RHI_DEFAULTS=0: everything off unless set)"
+        Log("f4rhi loaded (host target: %d, exeSize=0x%zx)", f4addr::Get().version, f4addr::ExeSize()); Log(defaults ? "defaults: the play configuration is built in (a switch set in the environment or in f4rhi.ini wins; F4RHI_DEFAULTS=0: everything off unless set)"
                                           : "defaults: none (F4RHI_DEFAULTS=0, or F4RHI_MODE names a mode other than native): only what is set is on");
         AddVectoredExceptionHandler(1, LogFault); BackgroundHooks(); IntroSkip("at the DLL's load"); joblog::Install();
     }

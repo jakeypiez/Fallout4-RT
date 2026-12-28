@@ -1,0 +1,69 @@
+# Build and stage locally. Never copy to the game or change its preferences.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$Game,
+    [Parameter(Mandatory)][string]$SafetyHook,
+    [Parameter(Mandatory)][string]$Dlss,
+    [string]$Nvapi,
+    [string]$Work = (Join-Path $env:LOCALAPPDATA 'Fallout4-RT\1.11.240'),
+    [ValidateRange(1,256)][int]$Jobs = [Math]::Max(1, [Environment]::ProcessorCount - 2),
+    [string]$Python = 'python'
+)
+$ErrorActionPreference = 'Stop'
+$rhi = Split-Path -Parent $PSScriptRoot
+$repo = Split-Path -Parent $rhi
+$Game = (Get-Item -LiteralPath $Game).FullName
+$exe = Join-Path $Game 'Fallout4.exe'
+if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne 'FDCEF37AC1230AF6D0B0050EB2142B139EF3A867B37B9211FB6EDFCC646072F8') {
+    throw 'This build requires the unmodified Fallout4.exe from Steam 1.11.240.0.'
+}
+$Work = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Work).TrimEnd('\')
+foreach ($dir in @($Game, $repo)) {
+    if (("$Work\").StartsWith("$dir\", [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Choose a local -Work directory outside the repository and the game.'
+    }
+}
+$sh = (Get-Item -LiteralPath $SafetyHook).FullName
+$Dlss = (Get-Item -LiteralPath $Dlss).FullName
+$renderer = @{Dlss = $Dlss; Nvapi = "$PSScriptRoot\no-nvapi"}
+if ($Nvapi) {
+    $renderer.Nvapi = (Get-Item -LiteralPath $Nvapi).FullName
+    Get-Item -LiteralPath "$Nvapi\nvapi.h","$Nvapi\amd64\nvapi64.lib" | Out-Null
+}
+Get-Item -LiteralPath "$Game\Data\Fallout4 - Shaders.ba2","$sh\Zydis.c","$sh\Zydis.h","$sh\safetyhook.cpp","$sh\safetyhook.hpp",
+    "$Dlss\include\nvsdk_ngx_helpers_dlssd.h","$Dlss\lib\Windows_x86_64\x64\nvsdk_ngx_s.lib" | Out-Null
+$runtime = 'nvngx_dlss.dll','nvngx_dlssd.dll','nvngx_dlssg.dll'
+foreach ($name in $runtime) { Get-Item -LiteralPath "$Dlss\lib\Windows_x86_64\rel\$name" | Out-Null }
+$vswhere = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio\Installer\vswhere.exe'
+$vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+if (!$vs) { throw 'Install Visual Studio C++ build tools for x64.' }
+$vars = '"' + $vs + '\VC\Auxiliary\Build\vcvars64.bat" >nul'
+$build = Join-Path $Work 'proxy'
+$dist = Join-Path $Work 'dist'
+New-Item -ItemType Directory -Force -Path $build,$dist | Out-Null
+
+Write-Host '[1/3] Building the x64 audio proxy'
+Push-Location -LiteralPath $build
+try {
+    $cpp = 'cl /nologo /std:c++latest /O2 /MT /EHsc /I"' + $sh + '" '
+    $sources = 'f4rt_hooks','hooks_dlss_ui','hooks_rt','hooks_textures','hooks_visibility','x3daudio_proxy' |
+        ForEach-Object { '"' + $PSScriptRoot + '\' + $_ + '.cpp"' }
+    $commands = @(
+        ('cl /nologo /O2 /MT /c /DZYDIS_STATIC_BUILD /DZYCORE_STATIC_BUILD /I"' + $sh + '" "' + $sh + '\Zydis.c"'),
+        ($cpp + '/c "' + $sh + '\safetyhook.cpp"'),
+        ($cpp + '/W3 /LD ' + ($sources -join ' ') + ' Zydis.obj safetyhook.obj /FeX3DAudio1_7.dll /link /DEF:"' + $PSScriptRoot + '\X3DAudio1_7.def" user32.lib')
+    )
+    foreach ($command in $commands) {
+        cmd.exe /d /c "$vars && $command"
+        if ($LASTEXITCODE) { throw "Proxy compilation failed ($LASTEXITCODE)." }
+    }
+} finally { Pop-Location }
+
+Write-Host '[2/3] Building the renderer'
+& "$rhi\build.ps1" @renderer
+Write-Host '[3/3] Building and verifying shaders from your game'
+& "$repo\devtools\shaders\build_package.ps1" -Steam111 -Game $Game -Work "$Work\shaders" -Jobs $Jobs -Python $Python
+Copy-Item -LiteralPath "$build\X3DAudio1_7.dll","$rhi\out\f4rhi.dll","$Work\shaders\f4rhi_shaders.bin" -Destination $dist -Force
+foreach ($name in $runtime) { Copy-Item -LiteralPath "$rhi\out\$name" -Destination $dist -Force }
+Copy-Item -LiteralPath "$PSScriptRoot\f4rhi.ini.example" -Destination "$dist\f4rhi.ini" -Force
+Write-Host "Staged in $dist. Keep these files local. See README.md for installation."
