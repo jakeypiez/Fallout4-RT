@@ -488,6 +488,8 @@ extern "C" void N11_SetMipBias(float bias);
 //   F4RHI_DLSS_RR_PRESET   d, e or f: the model (default: NVIDIA's default)
 //   F4RHI_RR_GIHALF        1: the indirect light stays at half resolution, raw, copied to its four pixels (cheaper; correlated noise)
 //                          2: the same, with rare bright samples cut to their neighbourhood and handed over on the one traced pixel, and its diagonal neighbour (no bright 3 x 3 spots in dark rooms; the mean kept; rt_gi.hlsl OutlierSplit, rr_test.exe -specks)
+//   F4RHI_RR_GIRARE        1 (default): with the indirect light at every pixel, rare bright samples are averaged over time and the surface instead of handed over raw (no flickering white spots in dark rooms; rt_gi.hlsl RareSplit); 0: raw, as before
+//   F4RHI_RR_GIRARE_K      how many times its neighbourhood's mean makes a sample a rare one (default 4); _HISTORY (1..250) and _FILTER (0..7): the frames and filter steps they are averaged over
 //   F4RHI_DLSS_RR_RAW      1: the tone-mapped colour goes to the model as it is (for comparison only: it darkens what is not in direct light)
 static f4rr::Rr g_rr;
 #include "upscale/upscale_glue.inl"   // F4RHI_UPSCALER, first part: which one
@@ -5909,7 +5911,13 @@ static int RtNextRun(const game::RendererData* rd, const UINT* rtIds, const UINT
         // or spatial filter of their own, independent random numbers a pixel, the indirect light at every pixel
         { static const bool denoiseAsked = !EnvIs("F4RHI_RTDENOISE", "0"), giSplit = EnvIs("F4RHI_RR_GIHALF", "2"), giHalf = EnvIs("F4RHI_RR_GIHALF", "1") || giSplit; static bool was = false; const bool rr = RrActive();
           if (rr != was) { was = rr; rn.passes.ResetHistory(); rn.restir.ResetHistory(); Log("rt passes: %s", rr ? "raw traces for DLSS Ray Reconstruction (own denoiser off)" : "own denoiser"); }
-          rn.passes.settings.denoise = denoiseAsked && !rr; rn.restir.settings.denoise = denoiseAsked && !rr; rn.passes.settings.giFull = rr && !giHalf; rn.passes.settings.giHalfSplit = rr && giSplit ? 4u : 0u; if (rr) f.c.flags |= rtp::FLAG_WHITE_NOISE; }
+          rn.passes.settings.denoise = denoiseAsked && !rr; rn.restir.settings.denoise = denoiseAsked && !rr; rn.passes.settings.giFull = rr && !giHalf; rn.passes.settings.giHalfSplit = rr && giSplit ? 4u : 0u;
+          { static int rare = -1; static float rareK = 4; static UINT rareN = 0, rareI = 0; static UINT64 rareAt = 0;   // read again every 30 frames, for comparisons in one session
+            if (rare < 0 || g_presentIndex - rareAt >= 30) { rareAt = g_presentIndex; const int before = rare; const float kBefore = rareK; const UINT nBefore = rareN, iBefore = rareI; char e[16]; rare = EnvIs("F4RHI_RR_GIRARE", "0") ? 0 : 1; rareK = GetEnvironmentVariableA("F4RHI_RR_GIRARE_K", e, sizeof e) && atof(e) >= 1 ? (float)atof(e) : 4.0f;
+              rareN = GetEnvironmentVariableA("F4RHI_RR_GIRARE_HISTORY", e, sizeof e) && atoi(e) >= 1 && atoi(e) <= 250 ? (UINT)atoi(e) : rtp::Settings().giRareHistory; rareI = GetEnvironmentVariableA("F4RHI_RR_GIRARE_FILTER", e, sizeof e) && atoi(e) >= 0 && atoi(e) <= 7 ? (UINT)atoi(e) : rtp::Settings().giRareAtrous;
+              if (rare != before || rareK != kBefore || rareN != nBefore || rareI != iBefore) Log("rt passes: rare bright samples of the indirect light under Ray Reconstruction (F4RHI_RR_GIRARE): %s; rare is above %.1f x the neighbourhood, averaged over up to %u frames and %u filter steps", rare ? "averaged apart" : "handed over raw", rareK, rareN, rareI); }
+            rn.passes.settings.giRare = rn.passes.settings.giFull && rare > 0; rn.passes.settings.giRareK = rareK; rn.passes.settings.giRareHistory = rareN; rn.passes.settings.giRareAtrous = rareI; }
+          if (rr) f.c.flags |= rtp::FLAG_WHITE_NOISE; }
         // <<< F4RHI_DLSS_RR
         const bool own = (RtNextFlags() & (3 | 8)) != 0;   // rn.passes exists (with reflections alone it was never made)
         const int indoorsAsked = rn.indoorCache ? GiIndoors() : 0; const bool cacheNow = rn.useCache && (want & 2) && (!rn.indoorCache || (indoorsAsked && lr.interior));

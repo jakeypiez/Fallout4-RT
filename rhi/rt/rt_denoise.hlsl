@@ -13,7 +13,12 @@
 //   counts standard errors of the neighbourhood's mean instead, against the history's own mean there (see below).
 //   With p_d bit 4 (16) the signal is t_a's alpha (the local lights' specular share, rt_lights.hlsl). (Bit 2 is the à-trous step's "skip flat"; bit 3 is read by Passes::Dispatch alone.)
 // atrous: t_a input (rgb, a = variance), u_0 output likewise. p_b step in pixels (1, 2, 4, ...), p_c (float) how many
-//   standard deviations of luma difference a neighbour may have.
+//   standard deviations of luma difference a neighbour may have. p_d bit 5 (32): any difference (the surface alone
+//   decides). For a signal that is 0 at nearly every pixel (rt_gi.hlsl, rare light): where no sample fell the variance
+//   is 0 too, so the luma weight would keep out just the light that has to be spread there. The fourth channel is then
+//   the number of frames accumulated in place of the variance (temporal writes it so under the same bit), and a
+//   neighbour counts by it: ground uncovered a frame ago takes its light from what has been seen for long, instead of
+//   showing its first few samples as bright patches.
 #include "rt_common.hlsli"
 
 uint2 PassSize() { return (uint2(g_size) + p_a - 1) / p_a; }
@@ -121,7 +126,7 @@ void temporal(uint3 id : SV_DispatchThreadID)
     float var = max(0, moments.y - moments.x * moments.x);
     if (len < 4) var = max(var, Luma(sd * sd));
     u_0[px] = float4(color, len); u_1[px] = float4(moments, 0, 0);
-    u_2[px] = float4(color, var / len);
+    u_2[px] = float4(color, (p_d & 32) ? len : var / len);
 }
 
 static const float kTap[3] = { 3.0 / 8, 1.0 / 4, 1.0 / 16 };   // the B3 spline's 5 taps
@@ -140,12 +145,13 @@ void atrous(uint3 id : SV_DispatchThreadID)
     // p_d bit 2: where nothing around is uncertain (fully lit, fully dark: most of a shadow picture) the luma weight
     // below lets no differing neighbour in anyway; the pixel is passed through and the 24 taps are saved.
     if ((p_d & 4) && var <= 0) { u_0[px] = c; return; }
-    float lumScale = 1 / (asfloat(p_c) * sqrt(max(var / vw, 0)) + 1e-3);
+    float lumScale = (p_d & 32) ? 0 : 1 / (asfloat(p_c) * sqrt(max(var / vw, 0)) + 1e-3);
     // the direction through a pixel is linear in the pixel before it is normalised (the far plane is a plane): three
     // unprojections here instead of one a tap
     float3 ray0 = Unproject(NdcOf(0.5), 1) - g_cameraPos, rayX = (Unproject(NdcOf(float2(1.5, 0.5)), 1) - g_cameraPos - ray0) * p_a, rayY = (Unproject(NdcOf(float2(0.5, 1.5)), 1) - g_cameraPos - ray0) * p_a;
     float3 pos = normalize(ray0 + rayX * px.x + rayY * px.y) * geo.w; float lum = Luma(c.rgb);   // (relative to the camera)
-    float3 sum = c.rgb * (kTap[0] * kTap[0]); float varSum = c.a * (kTap[0] * kTap[0]) * (kTap[0] * kTap[0]), wSum = kTap[0] * kTap[0];
+    const bool rare = (p_d & 32) != 0; const float own = rare ? max(c.a, 1e-3) : 1; float nSum = c.a * (kTap[0] * kTap[0]), nW = kTap[0] * kTap[0];
+    float3 sum = c.rgb * (kTap[0] * kTap[0] * own); float varSum = c.a * (kTap[0] * kTap[0]) * (kTap[0] * kTap[0]), wSum = kTap[0] * kTap[0] * own;
     for (int dy = -2; dy <= 2; ++dy) for (int dx = -2; dx <= 2; ++dx) {
         if (!dx && !dy) continue;
         int2 q = px + int2(dx, dy) * (int)p_b; if (any(q < 0) || any(q >= size)) continue;
@@ -153,10 +159,11 @@ void atrous(uint3 id : SV_DispatchThreadID)
         float4 cq = t_a.Load(int3(q, 0));
         float3 off = normalize(ray0 + rayX * q.x + rayY * q.y) * gq.w - pos;
         // same plane: the neighbour lies in the surface's plane (to within a slope, since the normals may be bump-mapped ones)
-        float nn = saturate(dot(geo.xyz, gq.xyz)); nn *= nn; nn *= nn; nn *= nn; nn *= nn; nn *= nn;   // to the 32nd power
+        float nn = saturate(dot(geo.xyz, gq.xyz)); nn *= nn; nn *= nn; if (!(p_d & 32)) { nn *= nn; nn *= nn; nn *= nn; }   // to the 32nd power (rare light: the 4th, or a sample on a narrow bevel finds nobody to share with and stays a speck)
         float w = kTap[abs(dx)] * kTap[abs(dy)] * nn
                 * exp(-abs(dot(geo.xyz, off)) / (0.25 * length(off) + 0.001 * geo.w) - abs(Luma(cq.rgb) - lum) * lumScale);
+        if (rare) { nSum += cq.a * w; nW += w; w *= max(cq.a, 1e-3); }
         sum += cq.rgb * w; varSum += cq.a * w * w; wSum += w;
     }
-    u_0[px] = float4(sum / wSum, varSum / (wSum * wSum));
+    u_0[px] = float4(sum / wSum, rare ? nSum / nW : varSum / (wSum * wSum));
 }

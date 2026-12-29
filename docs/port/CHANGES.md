@@ -1209,7 +1209,7 @@ DLSS before post-processing, motion-vector corrections and frame generation are 
     sky. The street was only looked at with the switch on.
 - **State:** adopted; a built-in default of the release (`docs/port/release_defaults.md`).
 
-#### Pinpricks and warble on dark surfaces (known issue; `F4RHI_DLSS_RR_FIREFLY`, `_KNEE`, `_DUMP`; built, switched off)
+#### Pinpricks and warble on dark surfaces (`F4RHI_RR_GIRARE`, on; `F4RHI_DLSS_RR_FIREFLY`, `_KNEE`, `_DUMP`; built, switched off)
 
 - **Seen:** single pixels that light for one frame on dark geometry, and a slow warble of dark surfaces, most
   visible on dark metal indoors.
@@ -1226,8 +1226,22 @@ DLSS before post-processing, motion-vector corrections and frame generation are 
     4 %, the dark half (pixels under 50 of 255) by 12 %, because the light of the removed samples is dropped.
     Rejected for that.
   - `F4RHI_DLSS_RR_KNEE=<0..1>`: a gentler curve in the round trip. No valid measurement exists.
-- **Open:** a limiter that hands the removed light to the neighbours; the knee on its own; which pass is the
-  source.
+- **Source (2026-12-29, Vault 88, a near-black room, 2015 x 1263 to 3024 x 1898, HDR):** the indirect light. The
+  model's input had about 7,400 lone bright pixels a frame holding 91 % of the picture's light; with `F4RHI_GI=0` it
+  had 1, with `F4RHI_LIGHTSHADOWS=0` still 5,500. The brightest of them had already passed through the game's bloom,
+  which runs before the upscaler's slot, and reached the model as glowing discs some 25 pixels wide, at other places
+  every frame: white spots that flicker. No limit on the model's input can take those out.
+- **Fix, `F4RHI_RR_GIRARE` (on; 0 switches it off):** `rt_gi.hlsl` `RareSplit` cuts a sample of the raw indirect
+  light that is brighter than 4 times the mean of its 5 x 5 neighbours on the surface (the two brightest left out)
+  before the game sees it. What was cut is averaged over up to 96 frames and 6 filter steps at half resolution and
+  added back, so the light's sum is kept; everything else reaches the model raw as before.
+  - Same room: 7,530 lone pixels to 1, the discs gone. The model used to lose most of that light: the picture's mean
+    goes from 1.07e-3 to 1.69e-3 (linear), its dark half from 6.0e-4 to 9.9e-4. The mean change of 8 x 8 blocks
+    between pictures half a second apart is 4.0 %, against 3.7 % with no indirect light at all (the held weapon sways).
+  - Sanctuary at noon and the Dugout Inn: mean brightness within 0.1 % and 1.3 %, less change between pictures.
+  - The light cut this way follows a lamp switched on or off over up to 96 frames, not at once.
+  - `F4RHI_RR_GIRARE_K`, `_HISTORY` and `_FILTER` change the three numbers while the game runs.
+- **Open:** the knee on its own.
 
 #### DLSS before post-processing (`F4RHI_DLSS_HDR=1`; built, switched off)
 
@@ -1706,6 +1720,8 @@ are missing from it.
 | `F4RHI_DLSS_RR_FIREFLY`, `F4RHI_DLSS_RR_KNEE` | k; 0..1 | 0 (off); unset (the old curve) | — | — | Limit on single bright pixels of the model's input (darkens; rejected); gentler round-trip curve (not measured) |
 | `F4RHI_DLSS_RR_DUMP` | 1 | 0 | — | — | Diagnostic: writes the model's inputs and output of one frame at each named shot |
 | `F4RHI_RR_GIHALF` | 1 / 2 | 0 | — | — | Indirect light on a half grid under Ray Reconstruction |
+| `F4RHI_RR_GIRARE` | 0 / 1 | 1 | — | — | Rare bright samples of the indirect light are averaged apart under Ray Reconstruction (no flickering white spots in dark rooms) |
+| `F4RHI_RR_GIRARE_K`, `_HISTORY`, `_FILTER` | 1 up; 1 to 250; 0 to 7 | 4; 96; 6 | — | — | Tuning of it: what counts as rare, frames and filter steps averaged over |
 | `F4RHI_DLSS_HDR` | 1 | 0 | — | — | DLSS before post-processing |
 | `F4RHI_DLSS_HDR_FLAGS`, `_STRETCH`, `_KEEPJITTER` | bits, bits, 1 | 25, 15, 0 | — | — | Tuning of that path |
 | `F4RHI_MV` | bit mask 0..15 | 0 | — | — | Motion-vector corrections (1 wind, 2 distant objects, 4 clear, 8 fill) |
@@ -1952,7 +1968,7 @@ Defaults are given as full profile / lite profile where they differ.
 
 | Fault | What is known |
 |---|---|
-| Pinpricks and a slow warble on dark surfaces under Ray Reconstruction, most visible on dark metal indoors | One-ray estimates on mostly shadowed dark surfaces hand the model sparse, very bright input pixels. A limiter on the input removes the sparkle but darkens the dark half of the picture by about 12 %; rejected. Left as it is ([3.10](#310-dlss-ray-reconstruction-hdr-reflex)) |
+| Pinpricks and a slow warble on dark surfaces under Ray Reconstruction, most visible on dark metal indoors | Rare bright one-ray samples of the indirect light; since 2026-12-29 averaged apart (`F4RHI_RR_GIRARE`), checked in Vault 88. The museum view it was first seen in has not been looked at again ([3.10](#310-dlss-ray-reconstruction-hdr-reflex)) |
 | Rusty car wrecks are not reflective | Their bodies are not traced at any gate tried; a rule for vehicle bodies is needed (3.7). Reflections are off by default |
 | One cost check of the lamp test (`lights_test` at 3840 x 2160) fails | It belongs to `F4RHI_PIPBOYLIGHT_RAYS=2`, which is off: the option costs more than it saves in the test room (0.37 against 0.30 ms) |
 | Two lines of the offline reflection test (`refl_test`) fail | Far wall panel 950 of 1,290 pixels; floor around a car roof 1,518 of 250,735. A fix made a third line fail in the lite run; reverted, waiting (3.7) |

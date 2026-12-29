@@ -346,7 +346,7 @@ void Passes::Denoise(ID3D12GraphicsCommandList4* list, const char* what, UINT sc
     for (UINT i = 0; i < iterations; ++i) {
         Tex* srv[kSrvs - 4] = { &geo[c], nullptr, &filt[i & 1], nullptr, nullptr, nullptr }; Tex* uav[kUavs] = { &filt[(i & 1) ^ 1], nullptr, nullptr };
         snprintf(name, sizeof name, "%s atrous %u", what, i);
-        Dispatch(list, P_ATROUS, name, w, h, srv, uav, scale, 1u << i, sigma, nullptr, sun && settings.atrousSkipFlat ? 4u : 0u);
+        Dispatch(list, P_ATROUS, name, w, h, srv, uav, scale, 1u << ((d & 32u) ? iterations - 1 - i : i), sigma, nullptr, (sun && settings.atrousSkipFlat ? 4u : 0u) | (d & 32u));   // (rare light, bit 5: the widest step first, so that the narrow ones smooth the grid of copies it makes of a bright pixel)
     }
     *result = &filt[iterations & 1];
 }
@@ -375,6 +375,18 @@ void Passes::Gi(ID3D12GraphicsCommandList4* list)
     if (settings.giFull && !settings.denoise && (giRawFull_.r || MakeTex(giRawFull_, w_, h_, DXGI_FORMAT_R16G16B16A16_FLOAT))) {
         { Tex* srv[kSrvs - 4] = { &geo_[c], &geoHalf_[p], &giPrev_ }; Tex* uav[kUavs] = { &giRawFull_, nullptr, nullptr };
           Dispatch(list, P_GI_TRACE, "gi trace", rw_, rh_, srv, uav, 1, 0, 0, (frame_.c.flags & FLAG_LIT) ? frame_.lit : nullptr); }
+        // Settings::giRare: the rare bright samples are taken out (giFull_), averaged over time and the surface at half
+        // resolution (giRaw_ and the own denoiser's textures, all free in this mode) and put back smooth (rt_gi.hlsl, RareSplit).
+        if (settings.giRare) {
+            { Tex* srv[kSrvs - 4] = { &geo_[c], nullptr, &giRawFull_ }; Tex* uav[kUavs] = { &giFull_, nullptr, nullptr };
+              Dispatch(list, P_GI_UPSAMPLE, "gi rare split", rw_, rh_, srv, uav, 1, 0x2000, settings.giRareK); }
+            { Tex* srv[kSrvs - 4] = { &geo_[c], nullptr, &giFull_ }; Tex* uav[kUavs] = { &giRaw_, nullptr, nullptr };
+              Dispatch(list, P_GI_UPSAMPLE, "gi rare down", rhw_, rhh_, srv, uav, 2, 0x4000, 0); }
+            Tex* rare = &giRaw_;   // (no history clamp: it takes a neighbourhood without a sample for a lamp switched off)
+            Denoise(list, "gi rare", 2, giRaw_, giHist_, giMom_, giFilt_, geoHalf_, settings.giRareHistory, 0, settings.giRareAtrous, settings.giSigma, &rare, 32u);
+            { Tex* srv[kSrvs - 4] = { &geo_[c], &geoHalf_[c], rare, &giFull_ }; Tex* uav[kUavs] = { &giRawFull_, nullptr, nullptr };
+              Dispatch(list, P_GI_UPSAMPLE, "gi rare add", rw_, rh_, srv, uav, 2, 0x8000, 0); }
+        }
         { Tex* srv[kSrvs - 4] = { &geo_[c], nullptr, &giRawFull_ }; Tex* uav[kUavs] = { &giPrev_, nullptr, nullptr };
           Dispatch(list, P_GI_DOWNSAMPLE, "gi feedback", rhw_, rhh_, srv, uav, 2, 0, 0); }
         Use(list, giRawFull_, kRead); Use(list, giPrev_, kRead);

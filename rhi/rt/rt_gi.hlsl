@@ -122,10 +122,56 @@ void OutlierSplit(uint2 hp)
     if (n >= 3 && l > lim) { e = min(l / lim - 1, 60000.0); c.rgb *= lim / l; }   // (fewer than three neighbours on the surface: nothing to judge it by)
     u_0[hp] = float4(c.rgb, e);
 }
+// Rare light (rtp::Settings::giRare; F4RHI_RR_GIRARE; only with Settings::giFull, the full-resolution raw trace for Ray
+// Reconstruction). In a dark room one ray in some hundreds finds a lamp, and its pixel carries the light of all the
+// others: thousands of times the wall around it. Ray Reconstruction cannot repair that, because the game's bloom runs
+// BEFORE it and has already made a glowing disc some 25 pixels wide of the brightest of them, at other places each
+// frame: white spots that flicker. So the outliers are taken out here, before the game sees the light, and their
+// energy is kept: it goes through the passes' own accumulation and filter (rt_denoise.hlsl) at half resolution and is
+// added back smooth. All the rest reaches the model raw, as before. Three dispatches of the upsample's shader:
+//   p_b = 0x2000 (full resolution, t_a the raw trace, p_c = k): RareSplit. A sample brighter than k times the mean of
+//     its 5 x 5 neighbours on the same surface, the two brightest of them left out, is cut to that. rgb = what is left,
+//     a = (what was cut) / (what is left).
+//   p_b = 0x4000 (half resolution, t_a RareSplit's result): RareDown. The cut parts alone, the mean of 2 x 2 pixels.
+//   p_b = 0x8000 (full resolution, t_a the filtered cut parts, t_b RareSplit's result): the usual upsample, plus t_b.
+void RareSplit(int2 px)
+{
+    const int2 last = int2(g_size) - 1; if (any(px > last)) return;
+    float4 c = t_a.Load(int3(px, 0)), g = t_geo.Load(int3(px, 0));
+    if (g.w <= 0) { u_0[px] = float4(c.rgb, 0); return; }
+    float l = Luma(c.rgb), e = 0;
+    // [0] the neighbours on the same surface; [1] all of them, for things too thin to have enough of the first
+    float2 sum = 0, n = 0, top1 = 0, top2 = 0;
+    if (l > 0) for (int y = -2; y <= 2; ++y) for (int x = -2; x <= 2; ++x) {
+        int2 q = px + int2(x, y); if ((!x && !y) || any(q < 0) || any(q > last)) continue;
+        float4 gq = t_geo.Load(int3(q, 0)); if (gq.w <= 0) continue;
+        float lq = Luma(t_a.Load(int3(q, 0)).rgb);
+        float2 in2 = float2(dot(gq.xyz, g.xyz) > 0.8 && abs(gq.w - g.w) < 0.1 * g.w + 2 ? 1 : 0, 1), v = lq * in2;
+        sum += v; n += in2; top2 = max(top2, min(v, top1)); top1 = max(top1, v);
+    }
+    float2 mean = max(sum - top1 - top2, 0) / max(n - 2, 1);
+    float lim = max(asfloat(p_c) * (n.x >= 6 ? mean.x : mean.y), 2.5e-4);
+    if (n.y >= 6 && l > lim) { e = min(l / lim - 1, 60000.0); c.rgb *= lim / l; }
+    u_0[px] = float4(c.rgb, e);
+}
+void RareDown(uint2 hp)
+{
+    const uint2 last = uint2(g_size) - 1; if (any(hp * 2 > last)) return;
+    float4 g = t_geo.Load(int3(hp * 2, 0)); if (g.w <= 0) { u_0[hp] = 0; return; }
+    float3 sum = 0; float n = 0;
+    for (uint j = 0; j < 4; ++j) {
+        uint2 q = min(hp * 2 + uint2(j & 1, j >> 1), last); float4 gq = t_geo.Load(int3(q, 0));
+        if (gq.w <= 0 || dot(gq.xyz, g.xyz) < 0.8 || abs(gq.w - g.w) > 0.1 * g.w + 2) continue;
+        float4 c = t_a.Load(int3(q, 0)); sum += c.rgb * c.a; n += 1;
+    }
+    u_0[hp] = float4(sum / max(n, 1), 0);
+}
 [numthreads(8, 8, 1)]
 void upsample(uint3 id : SV_DispatchThreadID)
 {
     if (p_b & 0x100) { OutlierSplit(id.xy); return; }
+    if (p_b & 0x2000) { RareSplit(int2(id.xy)); return; }
+    if (p_b & 0x4000) { RareDown(id.xy); return; }
     uint2 px = id.xy; if (px.x >= (uint)g_size.x || px.y >= (uint)g_size.y) return;
     float4 g = t_geo.Load(int3(px, 0));
     if (g.w <= 0) { u_0[px] = 0; return; }
@@ -145,6 +191,7 @@ void upsample(uint3 id : SV_DispatchThreadID)
         sum += c * w; wSum += w;
     }
     float3 r = wSum > 1e-4 ? sum / wSum : best;
+    if (p_b & 0x8000) r += t_b.Load(int3(px, 0)).rgb;   // (rare light: the raw trace without its outliers)
     uint gain = p_b & 0xff;   // (not 0: t_a is OutlierSplit's result)
     if (gain) {
         // The cut part of a ray: once on the pixel it was traced at (so that pixel holds its whole sample, which is what
