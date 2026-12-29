@@ -131,4 +131,5 @@ void InstallFallout4Hooks(void (*logFn)(const char*, ...)) {
     InstallDlssUiHooks();
     InstallVisibilityHooks();
     InstallTextureHooks();
+    InstallAspectHooks();
 }

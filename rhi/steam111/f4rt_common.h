@@ -35,3 +35,4 @@ void InstallRtSceneHooks();
 void InstallDlssUiHooks();
 void InstallVisibilityHooks();
 void InstallTextureHooks();
+void InstallAspectHooks();

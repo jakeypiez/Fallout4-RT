@@ -17,7 +17,7 @@ Require-Match $hooks 'proxy attached to Fallout4\.exe 1\.11\.240\.0 ' 'No Steam 
 if ($hooks -match 'SIG MISMATCH|: FAILED|ERROR:') { throw 'Proxy error. Inspect f4rt_111.log before playing.' }
 Require-Match $hooks 'IAT hook D3D11CreateDeviceAndSwapChain' 'Missing renderer binding.'
 $count = [regex]::Matches($hooks, '(?:MidHook|Inline)\s+\S+\s+@0x[0-9a-fA-F]+: OK').Count
-if ($count -ne 75) { throw "Expected 75 successful hooks, found $count. Check f4rt_111.log." }
+if ($count -ne 94) { throw "Expected 94 successful hooks, found $count. Check f4rt_111.log." }
 Require-Match $render 'f4rhi loaded \(host target: 111,' 'Renderer did not identify the 1.11 host.'
 Require-Match $render 'mode: native Direct3D 12' 'Native Direct3D 12 is missing.'
 Require-Match $render 'shader package [^\r\n]+: 2016 entries,' 'Expected the 2,016-entry shader package.'
@@ -26,7 +26,7 @@ Require-Match $render 'ray-traced sun shadows on' 'Ray-traced sun shadows are di
 Write-Output "Steam 1.11.240.0 | $count hooks | Direct3D 12 | 2016 shaders | RT sun and water"
 $rr = [regex]::Matches($render, 'DLSS Ray Reconstruction: [^\r\n]*?\((\d+) frames, (\d+) failed\)')
 if ($rr.Count) {
-    $frames = $rr[-1].Groups[1].Value
+    $frames = $rr[$rr.Count - 1].Groups[1].Value
     if ($rr | Where-Object { [int]$_.Groups[2].Value -gt 0 }) { throw 'Ray Reconstruction reported failed frames.' }
     Write-Output "Ray Reconstruction | $frames frames in last report | 0 failures"
 }

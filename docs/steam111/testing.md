@@ -10,7 +10,7 @@ The reference setup used Windows x64, an RTX 4090, HDR10, DLSS Quality with Ray 
 | --- | --- |
 | Executable | Steam 1.11.240.0, SHA-256 `FDCEF37AC1230AF6D0B0050EB2142B139EF3A867B37B9211FB6EDFCC646072F8` |
 | Shader build | 2,016 packaged entries, including six water shaders with ray queries. Two clean builds produced identical packages. |
-| Startup | 75 successful inline and mid-function hooks, plus the device creation binding. Native Direct3D 12 and HDR10 enabled. |
+| Startup | 94 successful inline and mid-function hooks, plus the device creation binding. Native Direct3D 12 and HDR10 enabled. |
 | Traversal | Sanctuary → Museum of Freedom → Valentine Detective Agency → Sanctuary. All three loading holds completed with the scene ready. |
 | Rendering | The last periodic Ray Reconstruction report on the fork build showed 4,830 frames and zero failures. This counts evaluated frames, not frame rate. |
 | Streaming and timing | Six visibility tiles, four texture helpers and fractional script time carried between updates. |
@@ -42,7 +42,7 @@ The default check covers startup. `-RequireWorld` looks for visibility, texture 
 | Game version or shader archive rejected | Confirm the Steam build and restore its original shader archive. Use a new work folder after changing game or SDK versions. |
 | No new `f4rt_111.log` | Confirm the proxy sits beside the executable, the version matches and no competing loader occupies the same file. |
 | `SIG MISMATCH` or `FAILED` | Disable the proxy, check for game updates and overlapping mods, then retry on the tested build. |
-| Doubled menu or cropped output | Match `iSize W` and `iSize H` to the physical desktop, use borderless mode and check the `Physical pixels` line in the proxy log. |
+| Doubled menu or cropped output | Match `iSize W` and `iSize H` to the physical desktop, use borderless mode and check the `Physical pixels` line in the proxy log. Near-16:10 displays (such as 3024x1898) automatically select the 16:10 menu glass/layout and fit the flat-glass `Interface3D` camera frustums 1:1 to the screen. |
 | No Ray Reconstruction statistics | Enter an exterior, wait at least 30 seconds and check the NVIDIA runtime files, driver and DLSS settings. The title screen alone is insufficient. |
 
 When sharing a problem, include the game build, GPU, driver, relevant settings and a short redacted log excerpt. Keep full logs, crash dumps, game archives, extracted shaders and saves private.
