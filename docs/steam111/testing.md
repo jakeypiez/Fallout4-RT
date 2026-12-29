@@ -28,6 +28,21 @@ The save loader waited for the resource queue to empty. Its event queries used `
 
 To repeat the test, load a disposable copy of a save made inside Vault 88. Confirm that the room and HUD appear, pause and resume, then quit. Check for `SaveLoad::Drain` in `f4rt_111.log` and a final `swap chain released` in `f4rhi.log`.
 
+### Vault 88 travel and frame pacing
+
+The original scene pool could keep the caller asleep until the next timer tick after a helper finished. The last chunk now wakes the caller waiting on the outstanding count. Run `rhi\hitch\test\build.ps1 -Only pool` to include the delayed-worker test. On the reference PC, the mean delay after the helper finished fell from about 14.6 ms to under 0.01 ms in two sets of 96 passes.
+
+Two background sessions used fresh copies of the same save, autosaves off and the same 120 FPS cap. Each session ran three loops through Sanctuary, Diamond City Market, Boston Common, Goodneighbor and the Castle. Console commands positioned the player near doors, activated the doors and triggered fast travel. Two returns went through Quincy Quarries and one used the Vault 88 marker. Both sessions finished all 23 transitions and released the swap chain. Neither reported a Ray Reconstruction failure.
+
+| Measured views | Original | Updated |
+| --- | ---: | ---: |
+| Average FPS | 86.8 | 112.3 |
+| 1% low FPS | 31.6 | 74.7 |
+| Frames over 33.33 ms | 327 | 17 |
+| FPS in the original room after returning | 64.6 | 104.6 |
+
+Each session included 27 timed views totaling about 476 seconds, excluding loads and captures. The 1% low is 1,000 divided by the 99th percentile frame time in milliseconds. The second session had more pipelines cached at startup. Idle camera angles and NPCs varied. The last two laps alone averaged 84.5 and 112.4 FPS respectively. Occasional spikes up to 77 ms remained in the updated session.
+
 ## Repeat the checks
 
 From the repository root, set `$game` to your installation directory. Run the options test after building.

@@ -5,6 +5,7 @@
 // that they take each other off in the middle of a pass (which is what the fault needs, not a loaded machine).
 //
 //   pool_test new [seconds] [helpers]   the pool as it is: every chunk of every pass runs exactly once, no pass waits
+//   pool_test tail                      time the caller's wake after a helper finishes a delayed last chunk
 //   pool_test old [seconds] [helpers]   the hand-out as it was before hitch-s1c (kept here, nowhere else): a chunk is
 //                                       dropped (the pass never ends: the hang of 2026-12-24) or runs twice
 // A watchdog ends the program when no pass has finished for 5 s. Exit code 0: nothing wrong was seen; 1: a hang or a
@@ -18,6 +19,51 @@
 static int g_helpers = 2;
 static int Helpers() { return g_helpers; }
 static void Log(const char* fmt, ...) { va_list a; va_start(a, fmt); printf("  log: "); vprintf(fmt, a); printf("\n"); va_end(a); }
+
+// Ensure a helper takes a chunk and give it more work than the caller's short spin covers.
+// Only check completion for correctness. Timing depends on the scheduler and the timer resolution.
+struct Tail {
+    DWORD caller = GetCurrentThreadId();
+    HANDLE started = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    HANDLE ready = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    LARGE_INTEGER freq{}, finished{};
+    std::atomic<int> calls{ 0 };
+};
+static void DelayedChunk(int, void* p)
+{
+    auto& t = *static_cast<Tail*>(p);
+    if (GetCurrentThreadId() == t.caller) {
+        SetEvent(t.started);
+        if (WaitForSingleObject(t.ready, 2000) != WAIT_OBJECT_0) ExitProcess(1);
+    } else {
+        if (WaitForSingleObject(t.started, 2000) != WAIT_OBJECT_0) ExitProcess(1);
+        SetEvent(t.ready);
+        LARGE_INTEGER start, now; QueryPerformanceCounter(&start);
+        do { YieldProcessor(); QueryPerformanceCounter(&now); } while (now.QuadPart - start.QuadPart < t.freq.QuadPart / 1000);
+        QueryPerformanceCounter(&t.finished);
+    }
+    ++t.calls;
+}
+static int TestTail()
+{
+    g_helpers = 1;
+    static scenejobs::Pool pool(Helpers, Log);
+    Tail t; QueryPerformanceFrequency(&t.freq);
+    if (!t.started || !t.ready) return 1;
+    double total = 0, worst = 0;
+    const int runs = 96;
+    for (int i = 0; i < runs; ++i) {
+        t.calls = 0; t.finished.QuadPart = 0;
+        pool.Run(2, DelayedChunk, &t);
+        LARGE_INTEGER done; QueryPerformanceCounter(&done);
+        if (t.calls != 2 || !t.finished.QuadPart) return 1;
+        const double ms = 1000.0 * (done.QuadPart - t.finished.QuadPart) / t.freq.QuadPart;
+        total += ms; if (ms > worst) worst = ms;
+    }
+    CloseHandle(t.started); CloseHandle(t.ready);
+    printf("RESULT pool (tail): %d passes, mean wake %.3f ms, worst %.3f ms -> PASS\n", runs, total / runs, worst);
+    return 0;
+}
 
 // The hand-out before hitch-s1c, as it was in hitch\scene_jobs.inl (the three stores of Run and the fetch_add of Work).
 struct OldPool {
@@ -64,6 +110,13 @@ int main(int argc, char** argv)
 {
     setvbuf(stdout, 0, _IONBF, 0);
     g_which = argc > 1 ? argv[1] : "new"; const double seconds = argc > 2 ? atof(argv[2]) : 20; if (argc > 3) g_helpers = atoi(argv[3]);
+    if (!strcmp(g_which, "tail")) {
+        g_chunksNow = 2;
+        CloseHandle(CreateThread(0, 0, Watchdog, 0, 0, 0));
+        const int result = TestTail();
+        g_done = true;
+        return result;
+    }
     const bool old = !strcmp(g_which, "old");
     static OldPool oldPool; static scenejobs::Pool pool(Helpers, Log); g_left = old ? &oldPool.left : &pool.left;
     if (g_helpers < 1) g_helpers = 1; if (g_helpers > 2) g_helpers = 2;   // (four threads in all)

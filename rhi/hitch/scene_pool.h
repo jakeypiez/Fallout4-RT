@@ -16,7 +16,7 @@
 // Run is for one thread at a time (in the DLL: whoever holds the instance table). A second caller meanwhile does
 // its chunks itself, on its own thread, and says so once.
 //
-// The wait at the end of Run is for helpers INSIDE a chunk: a short spin, then yields, then 1 ms sleeps; after 2 s
+// The wait at the end of Run is for helpers INSIDE a chunk: a short spin, then yields, then a wait on left. After 2 s
 // a log line says how many chunks are outstanding, every 5 s after. It cannot be given up: the chunk is running on
 // another thread and writes the caller's data. What cannot happen any more is a wait for a chunk nobody has.
 #pragma once
@@ -24,6 +24,7 @@
 #include <atomic>
 #include <vector>
 #include <intrin.h>
+#pragma comment(lib, "Synchronization.lib")
 
 namespace scenejobs {
 
@@ -66,7 +67,17 @@ struct Pool {
             if (word.compare_exchange_weak(w, w + 1, std::memory_order_acq_rel, std::memory_order_acquire)) return (int)next;
         }
     }
-    void Work() { const unsigned long long t0 = __rdtsc(); bool any = false; for (;;) { const int i = Take(); if (i < 0) break; any = true; fn(i, arg); left.fetch_sub(1, std::memory_order_acq_rel); } if (any) workTicks.fetch_add(__rdtsc() - t0, std::memory_order_relaxed); }
+    void Work()
+    {
+        const unsigned long long t0 = __rdtsc(); bool any = false;
+        for (;;) {
+            const int i = Take(); if (i < 0) break;
+            any = true; fn(i, arg);
+            // Only the caller holding runLock can be waiting. Publish the last chunk's writes before waking it.
+            if (left.fetch_sub(1, std::memory_order_acq_rel) == 1) WakeByAddressSingle(&left);
+        }
+        if (any) workTicks.fetch_add(__rdtsc() - t0, std::memory_order_relaxed);
+    }
     void Run(int chunks, void (*f)(int, void*), void* a)
     {
         if (chunks <= 0) return;
@@ -86,7 +97,14 @@ struct Pool {
             if (left.load(std::memory_order_acquire) > 0) {
                 const ULONGLONG t0 = GetTickCount64(); ULONGLONG said = 0;
                 for (int n = 0; left.load(std::memory_order_acquire) > 0; ++n) {
-                    if (n < 64) SwitchToThread(); else Sleep(1);
+                    if (n < 64) SwitchToThread();
+                    else {
+                        // Sleep(1) can strand the frame thread until the next timer tick, even for a sub-ms job.
+                        // A finish before we park changes the value, so WaitOnAddress returns without sleeping.
+                        // Keep a timeout for the diagnostic below and recheck left on every wake.
+                        int pending = left.load(std::memory_order_acquire);
+                        if (pending > 0) WaitOnAddress(&left, &pending, sizeof pending, 100);
+                    }
                     const ULONGLONG waited = GetTickCount64() - t0;
                     if (waited >= 2000 && waited - said >= (said ? 5000u : 2000u)) { said = waited; longWaits.fetch_add(1);
                         if (log) log("scene jobs: a pass of %d chunks has waited %.1f s for %d chunk(s) a helper is inside of (the helper is held up: a lock, or the machine)", chunks, waited / 1000.0, left.load()); }

@@ -24,6 +24,8 @@ if ($Only -eq 'pool') {
     $vs = & $vswhere -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1
     cmd /c ('"' + $vs + '\VC\Auxiliary\Build\vcvars64.bat" >nul && cl /nologo /std:c++17 /O2 /MT /EHsc /W3 "' + $here + '\pool_test.cpp" /Fo"' + $out + '\\" /Fe"' + $out + '\pool_test.exe" /link /DEBUG:NONE')
     if ($LASTEXITCODE) { throw "pool_test build failed ($LASTEXITCODE)" }
+    & (Join-Path $out 'pool_test.exe') tail
+    if ($LASTEXITCODE) { throw "Delayed scene job did not complete ($LASTEXITCODE)" }
     $bad = 0
     # (four threads at below-normal priority on the last two logical processors: see pool_test.cpp. Not during a timing run of the game all the same.)
     foreach ($h in '1', '2') {
