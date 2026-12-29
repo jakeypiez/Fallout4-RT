@@ -17,7 +17,7 @@ Require-Match $hooks 'proxy attached to Fallout4\.exe 1\.11\.240\.0 ' 'No Steam 
 if ($hooks -match 'SIG MISMATCH|: FAILED|ERROR:') { throw 'Proxy error. Inspect f4rt_111.log before playing.' }
 Require-Match $hooks 'IAT hook D3D11CreateDeviceAndSwapChain' 'Missing renderer binding.'
 $count = [regex]::Matches($hooks, '(?:MidHook|Inline)\s+\S+\s+@0x[0-9a-fA-F]+: OK').Count
-if ($count -ne 94) { throw "Expected 94 successful hooks, found $count. Check f4rt_111.log." }
+if ($count -ne 95) { throw "Expected 95 successful hooks, found $count. Check f4rt_111.log." }
 Require-Match $render 'f4rhi loaded \(host target: 111,' 'Renderer did not identify the 1.11 host.'
 Require-Match $render 'mode: native Direct3D 12' 'Native Direct3D 12 is missing.'
 Require-Match $render 'shader package [^\r\n]+: 2016 entries,' 'Expected the 2,016-entry shader package.'

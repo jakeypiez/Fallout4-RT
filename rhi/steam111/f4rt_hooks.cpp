@@ -84,6 +84,22 @@ static void Mid_PresentBarrier(safetyhook::Context& ctx) {
     }
 }
 
+// Save loads can drain the renderer's resource queue while the loading screen
+// is parked. Its event queries are polled with DONOTFLUSH. Without a present,
+// an End() on the current command list then has no submission fence to signal.
+// This particular loop already holds the renderer lock. Submit outstanding work
+// here, leaving normal asynchronous queries and their completion checks alone.
+static void Mid_SaveLoadDrain(safetyhook::Context&) {
+    static thread_local ULONGLONG last = 0;
+    const ULONGLONG now = GetTickCount64();
+    if (last && now - last < 16) return;
+    auto* context = *reinterpret_cast<ID3D11DeviceContext**>(g_exe + 0x038E1390);
+    if (!context) return;
+    if (!last && g_log) g_log("Save load: submitting pending GPU events during resource drain");
+    last = now;
+    context->Flush();
+}
+
 void InstallFallout4Hooks(void (*logFn)(const char*, ...)) {
     g_log = logFn;
     g_exe = reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr));
@@ -126,6 +142,10 @@ void InstallFallout4Hooks(void (*logFn)(const char*, ...)) {
     // 2b. Optionally skip raising PresentBarrier at 0x01818580
     const uint8_t sigBar[] = { 0xC7, 0x05, 0x36, 0x8E, 0x0C, 0x02, 0x01, 0x00, 0x00, 0x00 };
     AddMidHook(0x01818580, sigBar, sizeof(sigBar), Mid_PresentBarrier, "PresentBarrier");
+
+    // After the renderer lock is acquired and before the resource queue poll.
+    const uint8_t sigDrain[] = {0x48,0x8D,0x0D,0xAC,0x4A,0xE2,0x02,0xE8,0x87,0xA3,0xC1,0x00};
+    AddMidHook(0x00C0124D, sigDrain, sizeof(sigDrain), Mid_SaveLoadDrain, "SaveLoad::Drain");
 
     InstallRtSceneHooks();
     InstallDlssUiHooks();
