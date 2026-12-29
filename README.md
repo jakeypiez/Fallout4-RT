@@ -1,13 +1,30 @@
 ![Fallout 4 RT for Steam 1.11.240.0 — Direct3D 12, ray tracing and DLSS](docs/steam111/banner.svg)
 
-**Experimental Windows x64 port**  ·  [Build](#build)  ·  [Install](#install)  ·  [Verify](#verify)  ·  [Remove](#remove)  ·  [Test results](docs/steam111/testing.md)
+**[Download the Windows installer · v0.1.0](https://github.com/jakeypiez/Fallout4-RT/releases/download/v0.1.0/Fallout4-RT-0.1.0-Setup-x64.exe)**  ·  [Release notes and SHA-256](https://github.com/jakeypiez/Fallout4-RT/releases/tag/v0.1.0)  ·  [Test results](docs/steam111/testing.md)
 
 Run [theSchizz92’s Fallout4-RT renderer](https://github.com/theSchizz92/Fallout4-RT) with the **Steam 1.11.240.0** executable. Launch Fallout 4 normally through Steam. A small audio proxy forwards audio calls to Windows and connects the renderer at startup. The original executable stays on disk. No downgrade, replacement game executable or F4SE is required.
 
 The renderer adds ray-traced sun and lamp shadows, indirect lighting, sun shafts, GGX highlights and DLSS Ray Reconstruction. This branch adapts camera data, HDR, motion vectors, display scaling, timing, loading and visibility for the newer game.
 
 > [!IMPORTANT]
-> **Source only.** You need your own Steam installation. Build the shader package locally and keep it private. This port has had short playtests on one RTX 4090. Back up your preferences and saves before trying it. Other game builds, mod lists, frame generation and non-NVIDIA GPUs are untested here.
+> **Experimental release for Windows x64 and Steam 1.11.240.0.** Use a supported NVIDIA RTX GPU with DXR 1.1, DLSS Ray Reconstruction and a recent driver. Tested on one RTX 4090. Back up your saves before trying it. Other game builds, mod lists, frame generation and non-NVIDIA GPUs are untested here.
+
+## Install
+
+1. Run the Steam launcher once to create your preferences. Close Fallout 4 and the launcher.
+2. Download **[Fallout4-RT-0.1.0-Setup-x64.exe](https://github.com/jakeypiez/Fallout4-RT/releases/download/v0.1.0/Fallout4-RT-0.1.0-Setup-x64.exe)**. The installer is unsigned. You can compare its SHA-256 against [the published checksum](https://github.com/jakeypiez/Fallout4-RT/releases/download/v0.1.0/SHA256SUMS.txt).
+3. Confirm the folder containing `Fallout4.exe`, review the included licenses and choose **Install Fallout 4 RT**. Allow a few minutes and at least 1 GB of free space for temporary files. All tools are included. Setup prepares 2,016 shaders from your own game without an internet connection.
+4. Start Fallout 4 through Steam and choose **Play**. Setup uses borderless desktop resolution and a 120 FPS cap. The launcher’s Options screen can reset display settings.
+
+Keep the installer. To uninstall, close the game, run the same file and choose **Remove**. Setup records your display preferences, install log and license notices in `%LOCALAPPDATA%\Fallout4-RT\Steam111`. It leaves later edits to display settings in place. Saves and the original game executable stay untouched.
+
+**Existing manual installation?** Setup stops if any destination file already exists. Back up your configuration and follow [manual removal](#manual-removal) before using the installer. Do not overwrite another mod’s loader. Keep generated shaders and game files private.
+
+### What changed
+
+- Fixed a loading stall in Vault 88 by submitting outstanding GPU events when the loading screen stops presenting.
+- Aligned translucent green menu backgrounds with their frames on near-16:10 displays.
+- Added offline setup and removal. No Visual Studio, Python installation or developer SDK is required to play.
 
 ## Build
 
@@ -40,7 +57,7 @@ $build = @{
 
 The [build script](rhi/steam111/build.ps1) checks the executable SHA-256, builds the proxy and renderer, and verifies the local shader package. It stages seven files under `$build.Work\dist`. It leaves the game directory alone.
 
-## Install
+## Manual installation
 
 1. Close Fallout 4 and its launcher. Back up `Fallout4Prefs.ini` under `Documents\My Games\Fallout4` and any files that already match the names below. If another mod owns `X3DAudio1_7.dll`, stop here. The proxy does not chain other loaders.
 2. Copy the following files from `dist` beside `Fallout4.exe`. If you have a custom `f4rhi.ini`, merge the settings manually.
@@ -70,7 +87,7 @@ iPresentInterval=0
 
 ## Verify
 
-Enter the world, stay there for at least 30 seconds and exit normally. From the repository root, run the following with the same `$game` path.
+Enter the world, stay there for at least 30 seconds and exit normally. Look for `mode: native Direct3D 12` and `2016 entries` in `f4rhi.log` beside the game. If you have the source tree, you can also run the following with the same `$game` path.
 
 ```powershell
 .\rhi\steam111\check.ps1 -Game $game -RequireWorld -RequireExit
@@ -78,13 +95,14 @@ Enter the world, stay there for at least 30 seconds and exit normally. From the 
 
 The checker reads the latest `f4rt_111.log` and `f4rhi.log`. It expects the shipped profile. Custom settings that disable visibility workers, ray tracing or DLSS can change the expected results. [See troubleshooting and recorded tests](docs/steam111/testing.md).
 
-## Remove
+## Manual removal
 
 Close the game. Move **only this port’s** `X3DAudio1_7.dll` out of the game folder to disable the loader. Restore the display preferences you backed up. For a full removal, move the other files you installed out of the game folder and restore any files they replaced. Leave the Windows system audio DLL alone.
 
 ## Project map and credits
 
 - [Steam loader and runtime hooks](rhi/steam111) · [Address table](rhi/f4_addrs.h) · [Shader tools](devtools/shaders) · [Renderer](rhi)
+- [Windows installer source and packaging notes](rhi/steam111/setup)
 - [theSchizz92/Fallout4-RT](https://github.com/theSchizz92/Fallout4-RT) provides the renderer and tools. The original [1.10.163 instructions](https://github.com/jakeypiez/Fallout4-RT/blob/f4rhi-1.2/README.md) are preserved on `f4rhi-1.2`.
 - The upstream tree is based on [momusdigital/f4_decomp](https://github.com/momusdigital/f4_decomp). See [its original README](README_f4_decomp.md) and the [scope of the renderer’s MIT license](LICENSE-f4rhi.md).
 - [SafetyHook](https://github.com/cursey/safetyhook), [Zydis](https://github.com/zyantific/zydis) and NVIDIA SDKs retain their own licenses. This is an unofficial community project.

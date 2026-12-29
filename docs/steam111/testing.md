@@ -4,20 +4,29 @@
 
 ## Scope
 
-The reference setup used Windows x64, an RTX 4090, HDR10, DLSS Quality with Ray Reconstruction, Reflex, a 120 FPS cap and borderless output at the desktop’s physical resolution. Frame generation was off. The short tests used a new world entered from the main menu with console commands. No existing save was loaded.
+The reference setup used Windows x64, an RTX 4090, HDR10, DLSS Quality with Ray Reconstruction, Reflex, a 120 FPS cap and borderless output at the desktop’s physical resolution. Frame generation was off. Tests included a new world entered from the console and disposable copies of two Vault 88 saves.
 
 | Check | Observation |
 | --- | --- |
 | Executable | Steam 1.11.240.0, SHA-256 `FDCEF37AC1230AF6D0B0050EB2142B139EF3A867B37B9211FB6EDFCC646072F8` |
 | Shader build | 2,016 packaged entries, including six water shaders with ray queries. Two clean builds produced identical packages. |
-| Startup | 94 successful inline and mid-function hooks, plus the device creation binding. Native Direct3D 12 and HDR10 enabled. |
+| Startup | 95 successful inline and mid-function hooks, plus the device creation binding. Native Direct3D 12 and HDR10 enabled. |
+| Vault-Tec Workshop | Reproduced a load stall before the fix. Three sessions with copies of an exit save and a manual save in Vault 88 loaded after the fix. Each displayed the pause menu and exited with code 0. The last run used the exact output of the packaged installer and reported 2,430 Ray Reconstruction frames with zero failures. |
+| Menu alignment | At 3024 × 1898 the pause menu’s green backing reached both brackets after the aspect fix. |
+| Offline setup | The packaged installer prepared and checked 2,016 shaders. Tested version rejection, loader collision, install, repeat-install refusal and removal with preference restoration in a separate test folder. |
 | Traversal | Sanctuary → Museum of Freedom → Valentine Detective Agency → Sanctuary. All three loading holds completed with the scene ready. |
 | Rendering | The last periodic Ray Reconstruction report on the fork build showed 4,830 frames and zero failures. This counts evaluated frames, not frame rate. |
 | Streaming and timing | Six visibility tiles, four texture helpers and fractional script time carried between updates. |
 | Interface | Opened and closed the pause menu. The separate display-options test passed for 39 rows. |
 | Validation | The build rejected a different executable. The checker rejected test logs with a missing hook, a failed Ray Reconstruction frame or a missing swap-chain release. |
 
-This is a smoke test on one system. It does not establish long-session stability, quest progression, save compatibility or support for mod managers and other renderers. Some shutdowns took around 30 seconds after the quit command. Wait for the process to exit before relaunching or replacing any files.
+This is a smoke test on one system. It does not establish long-session stability, quest progression, compatibility with other saves or support for mod managers and other renderers. Some shutdowns took around 30 seconds after the quit command. Wait for the process to exit before relaunching or replacing any files.
+
+### Vault 88 regression
+
+The save loader waited for the resource queue to empty. Its event queries used `DONOTFLUSH` while the loading screen was parked, leaving a pending command list without a submission fence. The Steam proxy now flushes the immediate context under the existing renderer lock in this drain loop, at most once every 16 ms. The engine continues to check actual GPU completion. No save records are patched.
+
+To repeat the test, load a disposable copy of a save made inside Vault 88. Confirm that the room and HUD appear, pause and resume, then quit. Check for `SaveLoad::Drain` in `f4rt_111.log` and a final `swap chain released` in `f4rhi.log`.
 
 ## Repeat the checks
 

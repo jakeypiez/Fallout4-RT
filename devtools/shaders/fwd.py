@@ -270,7 +270,7 @@ def compile_one(job):
         "-Fo", target, "-Fc", target[:-5] + ".txt", source]
     if os.path.exists(target):
         os.remove(target)
-    run = subprocess.run(command, capture_output=True, text=True, errors="replace")
+    run = subprocess.run(command, capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), errors="replace")
     if run.returncode != 0 or not os.path.exists(target):
         return md5, folder, "failed: " + pipeline.first_error(run.stdout + "\n" + run.stderr)
     return md5, folder, "ok"

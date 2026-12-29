@@ -1,0 +1,10 @@
+Fallout 4 RT is an unofficial, free community renderer for the Windows x64 Steam version 1.11.240.0. It requires a separately installed copy of the game. No game executable, game assets or rebuilt game shaders are included.
+
+Renderer by theSchizz92 and f4rhi contributors. Steam port by jakeypiez and contributors. The installer and Steam runtime contributions are under the f4rhi MIT license below. Third-party components retain their own licenses.
+
+This software contains source code provided by NVIDIA Corporation.
+NVIDIA RTX™ technology, NVIDIA DLSS SDK, NVIDIA NGX and NVIDIA Reflex are used with supported NVIDIA GeForce RTX™ hardware. NVIDIA SDK components are provided only for use with this application under the NVIDIA terms below. They are excluded from the MIT grant. No standalone redistribution of those components is granted.
+
+The Windows installer uses the Microsoft DirectX Shader Compiler 1.8.2505.1 redistributable and CPython 3.13.17 embeddable distribution locally. Their licenses and notices follow. Python and the shader compiler are temporary and do not change system installations.
+
+This project is unaffiliated with Bethesda, ZeniMax, NVIDIA, Valve and Microsoft. Product names belong to their respective owners. Use at your own risk and back up your saves before installing.

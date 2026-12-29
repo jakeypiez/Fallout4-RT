@@ -111,7 +111,7 @@ def compile_one(job):
     if os.path.exists(target):
         os.remove(target)
     try:
-        run = subprocess.run(command, capture_output=True, text=True, timeout=900, errors="replace")
+        run = subprocess.run(command, capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=900, errors="replace")
     except subprocess.TimeoutExpired:
         return md5, which, "timeout"
     if run.returncode != 0 or not os.path.exists(target):
