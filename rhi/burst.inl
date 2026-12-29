@@ -34,7 +34,7 @@ static void BurstFrame(ID3D11Texture2D* bb)   // frame thread, at the present
 {
     BurstState& b = g_burst; if (!b.armed || !bb) return;
     D3D11_TEXTURE2D_DESC d; bb->GetDesc(&d); ComPtr<ID3D11Device> device; bb->GetDevice(&device); ComPtr<ID3D11DeviceContext> cx; if (device) device->GetImmediateContext(&cx);
-    if (!cx || d.Format != DXGI_FORMAT_R8G8B8A8_UNORM || b.x + b.w > d.Width || b.y + b.h > d.Height) { Log("burst %s: not taken (back buffer %u x %u, format %d)", b.name, d.Width, d.Height, (int)d.Format); b.armed = false; return; }
+    if (!cx || (d.Format != DXGI_FORMAT_R8G8B8A8_UNORM && d.Format != DXGI_FORMAT_R10G10B10A2_UNORM && d.Format != DXGI_FORMAT_R16G16B16A16_FLOAT) || b.x + b.w > d.Width || b.y + b.h > d.Height) { Log("burst %s: not taken (back buffer %u x %u, format %d)", b.name, d.Width, d.Height, (int)d.Format); b.armed = false; return; }
     if (b.tex.empty()) {   // all made before the first is taken
         D3D11_TEXTURE2D_DESC s = {}; s.Width = b.w; s.Height = b.h; s.MipLevels = s.ArraySize = 1; s.Format = d.Format; s.SampleDesc.Count = 1; s.Usage = D3D11_USAGE_STAGING; s.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         for (int k = 0; k < b.want; ++k) { ComPtr<ID3D11Texture2D> t; if (FAILED(device->CreateTexture2D(&s, nullptr, &t))) break; b.tex.push_back(t); }
@@ -46,8 +46,11 @@ static void BurstFrame(ID3D11Texture2D* bb)   // frame thread, at the present
     b.armed = false; char path[MAX_PATH]; CreateDirectoryA("f4rhi_shots", nullptr);
     snprintf(path, sizeof path, "f4rhi_shots\\%s.csv", b.name); FILE* f = nullptr; if (!fopen_s(&f, path, "wb") && f) { fwrite(b.csv.data(), 1, b.csv.size(), f); fclose(f); }
     snprintf(path, sizeof path, "f4rhi_shots\\%s.burst", b.name); f = nullptr; int wrote = 0;
-    if (!fopen_s(&f, path, "wb") && f) { fprintf(f, "burst %u %u %d\n", b.w, b.h, b.want);
-        for (auto& t : b.tex) { D3D11_MAPPED_SUBRESOURCE m; if (FAILED(cx->Map(t.Get(), 0, D3D11_MAP_READ, 0, &m))) break; for (UINT y = 0; y < b.h; ++y) fwrite(static_cast<const char*>(m.pData) + (size_t)m.RowPitch * y, 4, b.w, f); cx->Unmap(t.Get(), 0); ++wrote; }
+    if (!fopen_s(&f, path, "wb") && f) { D3D11_TEXTURE2D_DESC td; b.tex[0]->GetDesc(&td); fprintf(f, td.Format == DXGI_FORMAT_R10G10B10A2_UNORM ? "burst %u %u %d hdr10\n" : "burst %u %u %d\n", b.w, b.h, b.want);   // (hdr10: four bytes a pixel as well, 10 bits a channel, PQ, BT.2020)
+        for (auto& t : b.tex) { D3D11_MAPPED_SUBRESOURCE m; if (FAILED(cx->Map(t.Get(), 0, D3D11_MAP_READ, 0, &m))) break; if (td.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) {   // HDR output: the game's gamma-encoded signal, 1 = paper white; written as eight bits, what is brighter clips
+                static std::vector<unsigned char> to8; if (to8.empty()) { to8.resize(65536); for (UINT i = 0; i < 65536; ++i) { const UINT e = i >> 10 & 31; const float v = i & 0x8000 ? 0.f : e == 0 ? (i & 1023) * 5.9604645e-8f : e == 31 ? 65504.f : ldexpf((float)(1024 + (i & 1023)), (int)e - 25); to8[i] = v > 0 ? (unsigned char)(v >= 1 ? 255 : v * 255 + 0.5f) : 0; } }
+                std::vector<unsigned char> row((size_t)b.w * 4, 255); for (UINT y = 0; y < b.h; ++y) { const unsigned short* s = reinterpret_cast<const unsigned short*>(static_cast<const char*>(m.pData) + (size_t)m.RowPitch * y); for (UINT x = 0; x < b.w; ++x) for (int k = 0; k < 3; ++k) row[x * 4 + k] = to8[s[x * 4 + k]]; fwrite(row.data(), 4, b.w, f); } }
+            else for (UINT y = 0; y < b.h; ++y) fwrite(static_cast<const char*>(m.pData) + (size_t)m.RowPitch * y, 4, b.w, f); cx->Unmap(t.Get(), 0); ++wrote; }
         fclose(f); }
     Log("burst %s: %d of %d consecutive frames written (%u x %u at %u, %u)", b.name, wrote, b.want, b.w, b.h, b.x, b.y); b.tex.clear(); b.csv.clear();
 }

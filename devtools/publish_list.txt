@@ -16,6 +16,7 @@ docs/
 !docs/port/release_defaults.md
 !docs/port/system_requirements.md
 !docs/port/integration_switches.md
+!docs/port/materials.md
 !docs/port/dlss_hdr.md
 !docs/port/hdr_output.md
 !docs/port/umbra_query.md
@@ -25,6 +26,7 @@ docs/
 !docs/port/rt_*.md
 !docs/release/RELEASE_NOTES_1.0.md
 !docs/release/RELEASE_NOTES_1.2.md
+!docs/release/RELEASE_NOTES_1.3.md
 # docs/release/README.md becomes README.md of the published tree and APPLYING.md goes into the change set; neither is
 # published under docs\ (make_patchset.ps1 places them).
 
@@ -33,3 +35,14 @@ devtools/set_display.ps1
 
 # Searches an export before it is published; of no use to a reader.
 devtools/scan_export.py
+
+# Fallout Classic: its code is part of the module and cannot be left out. Its documents (docs/classic/) are published on its
+# own branch, fallout-classic, only. These test tools of it work only with folders and recordings of the project's own machine.
+devtools/classic/
+rhi/classic/rulecheck.cpp
+rhi/classic/ruleworld.inl
+rhi/classic/rulegame.*
+rhi/classic/insidewalk.*
+rhi/classic/insidetour.inl
+rhi/classic/needless_walk.cpp
+rhi/classic/flash_walk.cpp

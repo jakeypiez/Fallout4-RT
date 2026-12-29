@@ -9,7 +9,8 @@ param([Parameter(Mandatory)][string]$Out, [string]$Sdk = 'C:\F4Toolchain\nrd', [
 $ErrorActionPreference = 'Stop'
 $rt = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 if (-not (Test-Path (Join-Path $Sdk 'Include\NRD.h')) -or -not (Test-Path (Join-Path $Sdk 'Shaders\NRD.hlsli'))) { throw "the NRD SDK's sources are not at $Sdk (Include\NRD.h, Shaders\NRD.hlsli)" }
-$dxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\dxc.exe" | Sort-Object FullName | Select-Object -Last 1
+. (Join-Path $rt '..\..\devtools\find_sdk.ps1')
+$dxc = Find-SdkTool 'dxc.exe'
 if (-not $dxc) { throw 'dxc.exe not found in the Windows SDK' }
 $cfgDir = Join-Path $Out 'nrdcfg'; New-Item -ItemType Directory -Force $cfgDir | Out-Null
 $cfg = Join-Path $cfgDir 'NRDConfig.hlsli'; $built = Join-Path $Lib 'gen\NRDConfig.hlsli'

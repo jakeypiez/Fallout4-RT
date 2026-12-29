@@ -44,6 +44,7 @@
 #endif
 // The module's own constants (rhi\native, N11_SetTuning): y = F4RHI_FAR_COLOUR, in place of DF_FAR_SATURATION; 0: not given.
 #if DF_MODEL != 0 && defined(DF_SUN)
+#include "metal.hlsli"
 cbuffer Tuning : register(b11) { float4 tuning; }
 #endif
 #define DF_FAR_NEAR 7000.0
@@ -303,7 +304,11 @@ PsOut main(float4 svPosition : SV_Position)
 #if defined(DF_SUN)
     // the game's translucency stand-ins, kept as they are: back-light (albedo alpha) and subsurface wrap (RT 30 z)
     float k = hair ? 0.0 : material.z * 100.0;
-    diffuseSum += C * (albedo.xyz * albedo.w) * saturate(-NL);
+    float behind = albedo.w;
+#if DF_MODEL != 0
+    if (MetalMark(behind) >= 0.0) behind = 0.0;      // a mark (metal.hlsli), not light from behind
+#endif
+    diffuseSum += C * (albedo.xyz * behind) * saturate(-NL);
     diffuseSum += C * max(saturate((k + NL) / (k + 1.0)) - nl, 0.0) * albedo.xyz;
 #endif
     diffuseSum *= projected * att;

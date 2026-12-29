@@ -13,7 +13,6 @@ Work folder: .local/shaders, or the one the environment variable F4SHADER_WORK n
     state.json          per blob: result of every step
 """
 import concurrent.futures
-import glob
 import json
 import os
 import subprocess
@@ -23,6 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 import decompile as dec  # noqa: E402
+from sdk import sdk_tool  # noqa: E402  (the other tools here call pipeline.sdk_tool)
 
 WORK = os.environ.get("F4SHADER_WORK") or os.path.join(REPO, ".local", "shaders")     # the variable: another work folder, for every tool here
 DXC_MODEL = "6_5"
@@ -35,13 +35,6 @@ DXC_FLAGS = os.environ.get("F4SHADER_DXC_FLAGS", "-Od").split()
 DXIL_DIR = os.environ.get("F4SHADER_DXIL_DIR", "dxil")
 DXC_KEY = "dxc" if DXIL_DIR == "dxil" else "dxc_" + DXIL_DIR
 DIXL_MAIN = DXIL_DIR == "dxil"
-
-
-def sdk_tool(name):
-    found = sorted(glob.glob(r"C:\Program Files (x86)\Windows Kits\10\bin\*\x64\%s" % name))
-    if not found:
-        raise SystemExit(name + " not found in the Windows SDK")
-    return found[-1]
 
 
 def load_unique():

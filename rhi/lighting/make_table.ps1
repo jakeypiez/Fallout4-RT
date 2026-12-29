@@ -46,7 +46,8 @@ if ($Refresh) {
     return
 }
 
-$fxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\fxc.exe" | Sort-Object FullName | Select-Object -Last 1
+. (Join-Path $repo 'devtools\find_sdk.ps1')
+$fxc = Find-SdkTool 'fxc.exe'
 if (-not $fxc) { throw 'fxc.exe not found in the Windows SDK' }
 $originals = @{}
 foreach ($line in Get-Content $originalsFile) { if ($line -and -not $line.StartsWith('#')) { $f = $line -split "`t"; $originals[$f[0]] = $f } }

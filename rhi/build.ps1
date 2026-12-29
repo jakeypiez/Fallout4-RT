@@ -14,7 +14,8 @@ $out = Join-Path $here 'out'; New-Item -ItemType Directory -Force $out | Out-Nul
 $vars = '"' + $vs + '\VC\Auxiliary\Build\vcvars64.bat" >nul'
 
 # shaders that need shader model 6 (ray queries) are compiled here with dxc into headers the DLL includes
-$dxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\dxc.exe" | Sort-Object FullName | Select-Object -Last 1
+. (Join-Path $here '..\devtools\find_sdk.ps1')
+$dxc = Find-SdkTool 'dxc.exe'
 if (-not $dxc) { throw 'dxc.exe not found in the Windows SDK' }
 & $dxc.FullName -nologo -T ps_6_5 -E main -O3 -Vn kRayTestPs -Fh (Join-Path $out 'raytest_ps.h') (Join-Path $here 'shaders\raytest.hlsl') | Out-Null
 if ($LASTEXITCODE) { throw "dxc failed ($LASTEXITCODE)" }
@@ -28,6 +29,11 @@ if ($LASTEXITCODE) { throw "dxc failed ($LASTEXITCODE)" }
 if ($LASTEXITCODE) { throw "dxc failed ($LASTEXITCODE)" }
 & $dxc.FullName -nologo -T ps_6_5 -E main -O3 -Vn kRayViewPs -Fh (Join-Path $out 'rayview_ps.h') (Join-Path $here 'shaders\rayview.hlsl') | Out-Null
 if ($LASTEXITCODE) { throw "dxc failed ($LASTEXITCODE)" }
+# the classic mode: the pixel shader depth-only draws get while something is cut open (classic\cut.hlsli)
+& $dxc.FullName -nologo -T ps_6_5 -E main -O3 -DF4CUT_MAPONLY -Vn kCutDepthPs -Fh (Join-Path $out 'cut_depth_ps.h') (Join-Path $here 'classic\cut_depth.hlsl') | Out-Null
+if ($LASTEXITCODE) { throw "dxc failed ($LASTEXITCODE)" }
+& $dxc.FullName -nologo -T ps_6_5 -E main -O3 -Vn kCutDepthObjPs -Fh (Join-Path $out 'cut_depth_obj_ps.h') (Join-Path $here 'classic\cut_depth.hlsl') | Out-Null
+if ($LASTEXITCODE) { throw "dxc failed ($LASTEXITCODE)" }
 # sun shafts without the cascades (F4RHI_GODRAYS; sun\godrays.inl): the trace, and the text of rt\rt_godrays.hlsli for the
 # apply shader the DLL compiles at run time (so the game, the trace and rt\test all march and scatter with the same code)
 & $dxc.FullName -nologo -T ps_6_5 -E main -O3 -Vn kGodraysPs -Fh (Join-Path $out 'godrays_ps.h') (Join-Path $here 'shaders\godrays.hlsl') | Out-Null
@@ -36,6 +42,7 @@ if ($LASTEXITCODE) { throw "dxc failed ($LASTEXITCODE)" }
 
 # the ray tracing passes of rhi\rt (F4RHI_SOFTSHADOWS, F4RHI_GI): compute shaders, headers into rhi\out\rt (rt\rt_passes.cpp includes them)
 $rtOut = Join-Path $out 'rt'; New-Item -ItemType Directory -Force $rtOut | Out-Null
+. (Join-Path $here 'rt\one_query.ps1')
 foreach ($s in @(@('rt_prep.hlsl', 'main', 'kRtPrepCs', 'rt_prep_cs.h'), @('rt_shadow.hlsl', 'main', 'kRtShadowCs', 'rt_shadow_cs.h'), @('rt_gi.hlsl', 'trace', 'kRtGiTraceCs', 'rt_gi_trace_cs.h'),
                      @('rt_gi.hlsl', 'upsample', 'kRtGiUpsampleCs', 'rt_gi_upsample_cs.h'), @('rt_gi.hlsl', 'downsample', 'kRtGiDownsampleCs', 'rt_gi_downsample_cs.h'), @('rt_denoise.hlsl', 'temporal', 'kRtTemporalCs', 'rt_temporal_cs.h'), @('rt_denoise.hlsl', 'atrous', 'kRtAtrousCs', 'rt_atrous_cs.h'),
                      @('rt_lights.hlsl', 'trace', 'kRtLightsTraceCs', 'rt_lights_trace_cs.h'), @('rt_lights.hlsl', 'accumulate', 'kRtLightsAccumulateCs', 'rt_lights_accumulate_cs.h'), @('rt_lights.hlsl', 'resolve', 'kRtLightsResolveCs', 'rt_lights_resolve_cs.h'), @('rt_lights.hlsl', 'down', 'kRtLightsDownCs', 'rt_lights_down_cs.h'), @('rt_lights.hlsl', 'census', 'kRtLightsCensusCs', 'rt_lights_census_cs.h'),
@@ -44,7 +51,8 @@ foreach ($s in @(@('rt_prep.hlsl', 'main', 'kRtPrepCs', 'rt_prep_cs.h'), @('rt_s
                      @('rt_restir_gi.hlsl', 'rg_prep', 'kRtRestirPrepCs', 'rt_restir_prep_cs.h'), @('rt_restir_gi.hlsl', 'rg_sample', 'kRtRestirSampleCs', 'rt_restir_sample_cs.h'),   # ReSTIR GI (F4RHI_GI=restir; rt\rt_restir_gi.cpp)
                      @('rt_restir_gi.hlsl', 'rg_spatial', 'kRtRestirSpatialCs', 'rt_restir_spatial_cs.h'), @('rt_restir_gi.hlsl', 'rg_upsample', 'kRtRestirUpsampleCs', 'rt_restir_upsample_cs.h'),
                      @('rt_cache.hlsl', 'cache_update', 'kRtCacheUpdateCs', 'rt_cache_update_cs.h'))) {   # the radiance cache (F4RHI_GI_CACHE / F4RHI_GI_BOUNCES; rt\rt_cache.cpp)
-    & $dxc.FullName -nologo -T cs_6_5 -E $s[1] -O3 -Vn $s[2] -Fh (Join-Path $rtOut $s[3]) (Join-Path $here ('rt\' + $s[0])) | Out-Null
+    $one = @(OneQuery $s[3])
+    & $dxc.FullName -nologo -T cs_6_5 -E $s[1] -O3 @one -Vn $s[2] -Fh (Join-Path $rtOut $s[3]) (Join-Path $here ('rt\' + $s[0])) | Out-Null
     if ($LASTEXITCODE) { throw "dxc failed on rt\$($s[0]) $($s[1]) ($LASTEXITCODE)" }
 }
 $nrdInc = ''; $nrdLink = ''
@@ -91,7 +99,7 @@ if (-not $NoGgxTable -or -not (Test-Path (Join-Path $ggxTable 'ggx_table.h'))) {
 # NvAPI (F4RHI_REFLEX, fg\f4reflex.cpp): header and import library from the SDK folder (R620, MIT licence), never copied into the repository.
 # Without the folder the DLL builds all the same and F4RHI_REFLEX logs that this build has no NvAPI.
 $nv = Test-Path (Join-Path $Nvapi 'nvapi.h'); $nvInc = if ($nv) { ' /DF4REFLEX_NVAPI /I"' + $Nvapi + '"' } else { '' }; $nvLib = if ($nv) { ' "' + $Nvapi + '\amd64\nvapi64.lib"' } else { Write-Host "NvAPI not found at $Nvapi`: F4RHI_REFLEX will report it unavailable"; '' }
-$dll = $vars + ' && cl /nologo /std:c++17 /O2 /MT /EHsc /W4 /LD' + $nvInc + $nrdInc + $rrDef + $upInc + ' /I"' + $Dlss + '\include" /I"' + $ggxTable + '" /I"' + $rtOut + '" /I"' + $cullOut + '" /I"' + $dlssOut + '" "' + $here + '\f4rhi.cpp" "' + $here + '\dlss\f4rr.cpp" "' + $here + '\upscale\f4up.cpp" "' + $here + '\native\n11.cpp" "' + $here + '\lighting\ggx_hook.cpp" "' + $here + '\rt\rt_passes.cpp" "' + $here + '\rt\rt_nrd.cpp" "' + $here + '\rt\rt_reflect.cpp" "' + $here + '\rt\rt_restir_gi.cpp" "' + $here + '\rt\rt_cache.cpp" "' + $here + '\fg\f4fg.cpp" "' + $here + '\fg\f4reflex.cpp" "' + $here + '\cull\f4cull_core.cpp" /Fo"' + $out + '\\" /Fe"' + $out +
+$dll = $vars + ' && cl /nologo /std:c++17 /O2 /MT /EHsc /bigobj /W4 /LD' + $nvInc + $nrdInc + $rrDef + $upInc + ' /I"' + $Dlss + '\include" /I"' + $ggxTable + '" /I"' + $rtOut + '" /I"' + $cullOut + '" /I"' + $dlssOut + '" "' + $here + '\f4rhi.cpp" "' + $here + '\dlss\f4rr.cpp" "' + $here + '\upscale\f4up.cpp" "' + $here + '\native\n11.cpp" "' + $here + '\lighting\ggx_hook.cpp" "' + $here + '\rt\rt_passes.cpp" "' + $here + '\rt\rt_nrd.cpp" "' + $here + '\rt\rt_reflect.cpp" "' + $here + '\rt\rt_restir_gi.cpp" "' + $here + '\rt\rt_cache.cpp" "' + $here + '\fg\f4fg.cpp" "' + $here + '\fg\f4reflex.cpp" "' + $here + '\cull\f4cull_core.cpp" /Fo"' + $out + '\\" /Fe"' + $out +
        '\f4rhi.dll" /link /MAP:"' + $out + '\f4rhi.map" /DEBUG:NONE d3d11.lib d3d12.lib dxgi.lib user32.lib advapi32.lib d3dcompiler.lib "' + $Dlss + '\lib\Windows_x86_64\x64\nvsdk_ngx_s.lib"' + $nvLib + $nrdLink
 cmd /c $dll
 if ($LASTEXITCODE) { throw "build failed ($LASTEXITCODE)" }

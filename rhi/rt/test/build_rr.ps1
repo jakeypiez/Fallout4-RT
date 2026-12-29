@@ -18,7 +18,8 @@ if (-not $NoPasses) { & (Join-Path $here 'build.ps1') }   # -NoPasses: the passe
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $vs = & $vswhere -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1
 if (-not $vs) { throw 'Visual Studio C++ tools not found' }
-$dxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\dxc.exe" | Sort-Object FullName | Select-Object -Last 1
+. (Join-Path $here '..\..\..\devtools\find_sdk.ps1')
+$dxc = Find-SdkTool 'dxc.exe'
 if (-not $dxc) { throw 'dxc.exe not found in the Windows SDK' }
 & $dxc.FullName -nologo -T cs_6_0 -E main -O3 -Vn kRrGuidesCs -Fh (Join-Path $dlssOut 'rr_guides_cs.h') (Join-Path $rhi 'dlss\rr_guides.hlsl') | Out-Null
 if ($LASTEXITCODE) { throw "dxc failed on dlss\rr_guides.hlsl ($LASTEXITCODE)" }

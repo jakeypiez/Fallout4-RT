@@ -114,6 +114,8 @@ struct Table {
     size_t fnConsoleCmd;           // (1.10: 0x125b4a0)
     size_t fnTogglePauseMenu;      // (1.10: 0xb7f980)
     size_t fnTogglePipboyLight;    // (1.10: 0xeb9380)
+    size_t fnMaterialRead;         // BSShaderData::LoadBinary, a material file's reader (1.10: 0x27bf030)
+    size_t callMaterialRead;       // ... and the one call of it (1.10: 0x1c9cb18)
     size_t fnCellGridGet;          // (1.10: 0x1d2d00)
     size_t fnCellGetCoords;        // (1.10: 0x3b1080)
     size_t fnCellExtraList;        // (1.10: 0x99210)
@@ -243,6 +245,8 @@ inline const Table& Get() {
             x.fnConsoleCmd         = 0x1036250;
             x.fnTogglePauseMenu    = 0x0AD2EB0;
             x.fnTogglePipboyLight  = 0x0D76930;
+            x.fnMaterialRead       = 0x216BF20;
+            x.callMaterialRead     = 0x17A95E0;
             return x;
         }
         if (sz > 0x6000000u) {
@@ -341,6 +345,8 @@ inline const Table& Get() {
             x.fnConsoleCmd         = 0x125B4A0;
             x.fnTogglePauseMenu    = 0xB7F980;
             x.fnTogglePipboyLight  = 0xEB9380;
+            x.fnMaterialRead       = 0x27BF030;
+            x.callMaterialRead     = 0x1C9CB18;
             x.fnCellGridGet        = 0x1D2D00;
             x.fnCellGetCoords      = 0x3B1080;
             x.fnCellExtraList      = 0x99210;
@@ -356,6 +362,8 @@ inline const Table& Get() {
             x.jobSignalRenderOk    = 0xCBD640;
             return x;
         }
+        // Another program (the offline tests): no address of the game's, but the offsets inside the structures it hands over, as 1.10.163 has them
+        x.rtmRtIds = 3524; x.rtmDsIds = 3924; x.rtmRatios = 0xF88; x.rtmHeld = 0xFA5; x.rtmDynVp = 0xFA7; x.rtmPipboyCount = 0xFB4;
         return x;
     }();
     return t;

@@ -28,6 +28,7 @@ struct GuideSources {
     float viewToWorld[16] = {};           // as rtp::Constants::viewToWorld
     float cameraPos[3] = {};
     bool water = false;                   // F4RHI_WATER_GUIDES: pixels the game marked as water are described as a smooth level surface, not as the bed under them
+    float metal[4] = {};                  // metal.hlsli's knobs; all 0: nothing is taken for metal
     bool albedoIsGamma = true;            // target 26 holds gamma-encoded colour (the game's does)
 };
 

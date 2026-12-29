@@ -17,7 +17,7 @@ The reference setup used Windows x64, an RTX 4090, HDR10, DLSS Quality with Ray 
 | Traversal | Sanctuary → Museum of Freedom → Valentine Detective Agency → Sanctuary. All three loading holds completed with the scene ready. |
 | Rendering | The last periodic Ray Reconstruction report on the fork build showed 4,830 frames and zero failures. This counts evaluated frames, not frame rate. |
 | Streaming and timing | Six visibility tiles, four texture helpers and fractional script time carried between updates. |
-| Interface | Opened and closed the pause menu. The separate display-options test passed for 40 rows. |
+| Interface | Opened and closed the pause menu. The separate display-options test passed for 40 rows (46 since the merge of upstream 1.3). |
 | Validation | The build rejected a different executable. The checker rejected test logs with a missing hook, a failed Ray Reconstruction frame or a missing swap-chain release. |
 
 This is a smoke test on one system. It does not establish long-session stability, quest progression, compatibility with other saves or support for mod managers and other renderers. Some shutdowns took around 30 seconds after the quit command. Wait for the process to exit before relaunching or replacing any files.
@@ -73,6 +73,29 @@ Pictures were checked at rest, after sudden turns and during a slow turn, and in
 Offline, the light of the traced paths stayed within 0.1% of an independent reference for one to eight bounces. In a dark room with one small lamp, averaging rare reflection samples took lone bright pixels from 2,711 a frame to 0 and kept the mean light within 1.4%. Sheen from a small lamp on a dark surface builds up over about 0.4 s after a fast turn, longer at low frame rates.
 
 Long sessions, combat, weather and other graphics cards were not tested. Four offline checks fail as they did in 0.1.1: three time limits (two for ReSTIR, one for the lamp pass) and one reflection check on a car roof. [Method and limits](../port/rt_path.md).
+
+### Merge of upstream 1.3
+
+Checked on the same PC and settings as above, on disposable copies of the Vault 88 save. All sessions exited with code 0 and left the saves unchanged.
+
+| Frame time, camera still | Standard | Ultra | Path tracing |
+| --- | ---: | ---: | ---: |
+| Vault 88, dark corner | 6.5 ms (0.2.0: 7.2) | 9.5 ms (10.3) | 11.4 ms (12.3) |
+| Vault 111, cryo room | 7.1 ms (7.8) | 11.3 ms (12.1) | 14.2 ms (15.2) |
+| Dugout Inn | 5.9 ms (6.7) | 8.0 ms (8.7) | 10.1 ms (10.8) |
+| Sanctuary at noon | 7.4 ms (8.1) | 11.4 ms (11.9) | 11.9 ms (12.6) |
+
+The 0.2.0 values come from an earlier session, and Sanctuary’s weather differed between them.
+
+- **Menu:** all 45 rows were reached with a pretend controller, and changing Ray tracing quality to Path tracing applied at once. Upstream’s options window reports that it is not for this version and stays off.
+- **Pip-Boy:** the screen was readable with `bSAOEnable=1`.
+- **Upscale before effects:** switched on and off while playing, with the Pip-Boy open and closed.
+- **Frame counter:** switched on while playing and drawn at the top left under HDR.
+- **Metal surfaces with Reflections: Metal:** 878 material files read, none unreadable, 256 judged as metal. The test view marked a steel trailer and the rifle in Sanctuary and left the house alone. A frame took 8.0 ms in the Vault 88 corner and 8.1 ms in Sanctuary on Standard.
+
+Offline, the same four checks fail as in 0.2.0. Five checks of the Direct3D layer’s own suite fail on this PC, all about creating, releasing or losing the device. The same five fail with the 0.2.0 source.
+
+Not tested: metal rays at one in two or one in four pixels, frame generation, HDR output switched off, and long sessions.
 
 ## Repeat the checks
 

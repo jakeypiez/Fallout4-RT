@@ -70,7 +70,7 @@ void spec_add(uint3 id : SV_DispatchThreadID)
 void tonemap(uint3 id : SV_DispatchThreadID)
 {
     uint2 px = id.xy; if (px.x >= (uint)g_size.x || px.y >= (uint)g_size.y) return;
-    float3 c = max(t_a.Load(int3(px, 0)).rgb, 0);
+    float3 c = max(t_a.Load(int3(px, 0)).rgb, 0) * (p_b ? 1 / asfloat(p_b) : 1);   // (p_b: rr_test.cpp's gLight)
     u_0[px] = float4(pow(c / (1 + c), 1 / 2.2), 1);
 }
 

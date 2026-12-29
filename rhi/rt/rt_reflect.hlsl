@@ -31,6 +31,7 @@
 #include "rt_path.hlsli"
 #include "rt_gbuf.hlsli"
 #include "rt_reflect_weight.hlsli"
+#include "../lighting/metal.hlsli"
 
 cbuffer ReflCb : register(b3)
 {
@@ -45,8 +46,8 @@ cbuffer ReflCb : register(b3)
     float  r_maxDist;  float r_maxDistFade; float r_groundZ; float r_shadedKeep;       // maxDist: surfaces further from the camera than this are not traced (0: no limit); the share of it the hand-over takes
     uint   r_waterCount; float r_waterReach; float r_waterGain; float r_waterMaxDist;   // REFL_WATER: triangles in t_waterTris; ray length; x Fresnel; water further than this is left alone
     float3 r_waterMin; float r_waterCap;      // the box around all of them (scene space); the largest share of the game's water colour replaced
-    float3 r_waterMax; float r_pad2;
-    uint   r_rareHistory; float r_rareBlur; float2 r_pad3;   // the rare light's own r_historyMax and r_blurPixels
+    float3 r_waterMax; uint r_sparse;
+    float r_limit; uint r_rareHistory; float r_rareBlur; float r_pad3;   // r_sparse (REFL_RAWOUT, a ray a pixel): 0 or 1 every pixel is traced; 2, 4: one of so many, another one each frame. rare...: the rare light's own r_historyMax and r_blurPixels
 };
 #define REFL_REUSE    1u   // hits and misses the camera sees take last frame's lit colour (t_prevColor)
 #define REFL_SKYCUBE  2u   // t_skyCube is bound: misses off screen read it
@@ -71,6 +72,10 @@ Texture2D<float4>   t_envmap    : register(t23);   // the game's target 29 (REFL
 #define REFL_STEADY 8192u   // temporal: a one-ray sample is at most twice its brightest neighbour, and while nothing moves the history is not cut by the colour clamp (F4RHI_RTREFLECT_STEADY)
 #define REFL_SOFTGATE 4096u // the resolve gates by the gloss filtered over the surface around a pixel, not by the pixel's own (F4RHI_RTREFLECT_SOFTGATE)
 #define REFL_WATER    1024u // water (F4RHI_RTREFLECT_WATER): t_waterTris holds the water surfaces in view and the `water` pass ran; the resolve marks water pixels (a < 0)
+#define REFL_RAWOUT   32768u  // the raw trace goes to DLSS Ray Reconstruction: the resolve also writes u_1, how far each pixel's ray went (ReflectSettings::rawOut)
+#define REFL_METAL    16384u // the metal profile (F4RHI_RTREFLECT=metal, with F4RHI_METAL): what is traced is decided for a whole surface, by the mark its material left in
+                            // the albedo target's alpha (metal.hlsli), not by a pixel's own gloss or cube map: a chipped surface is one reflector. How much each of
+                            // its pixels shows is their gloss's and the composite's business (MetalGain: bare metal reflects more, and in its colour). No water in it
 Texture2D<float4>   t_waterGeo  : register(t24);   // the water pass's: rg the water's normal (octahedral), b distance from the camera (0: no water at this traced pixel)
 Texture2D<float4>   t_waterRaw  : register(t25);   // rgb what the mirror ray met, a 1 if it met anything
 struct WaterTri { float3 a, b, c; };               // scene space
@@ -103,6 +108,16 @@ float2 GeoPixel(int2 h, float4 g) { return float2(h * (int)r_ratio) + GeoPick(g)
 // record gone wrong) would otherwise stay in the history and spread through the filter as a black patch that still
 // takes the game's cube map away.
 float3 Finite(float3 c) { c = max(c, 0); return all(c < 1e30) ? c : 0; }   // (max(NaN, 0) is 0; an infinity fails the comparison)
+#define t_albedoMark t_waterGeo                       // REFL_METAL: the game's target 26 as it is stored, for its alpha
+bool MetalAt(int2 px) { return MetalMark(t_albedoMark.Load(int3(px, 0)).a) >= 0; }
+// REFL_METAL: gloss and strength of the metal around a pixel, so that the lobe is the surface's and not a chip's
+float2 MetalAround(GbufView v, int2 px, float2 own)
+{
+    static const int2 kAt[8] = { int2(-2, 0), int2(2, 0), int2(0, -2), int2(0, 2), int2(-4, -4), int2(4, -4), int2(-4, 4), int2(4, 4) };
+    float2 s = own; float w = 1;
+    for (int k = 0; k < 8; ++k) { int2 q = clamp(px + kAt[k], 0, int2(v.rect) - 1); if (MetalAt(q)) { s += t_material.Load(int3(q, 0)).xy; w += 1; } }
+    return s / w;
+}
 float Cover(float4 m, float dist)
 {
     float c = ReflCoverage(m, r_glossMin, r_glossFade, r_strengthMin);
@@ -114,6 +129,11 @@ float Cover(float4 m, float dist)
 bool Wanted(GbufView v, uint2 px, out float4 m, out float3 pos, out float dist, bool sideOnly = false)
 {
     pos = 0; dist = 0; m = t_material.Load(int3(px, 0));
+    if (r_flags & REFL_METAL) {
+        if (!MetalAt(px) || abs(m.w * 255 - 1) < 0.25) return false;
+        m.xy = MetalAround(v, px, m.xy);
+        return Cover(m, 0) > 0 && GbufSurface(v, px, pos, dist) && Cover(m, dist) > 0;
+    }
     if (ReflCoverage(m, r_glossMin, r_glossFade, r_strengthMin) <= 0) return false;
     if ((r_flags & REFL_ENVONLY) && t_envmap.Load(int3(px, 0)).y <= 0.5 / 255) return false;
     if (!GbufSurface(v, px, pos, dist)) return false;
@@ -218,10 +238,21 @@ float3 ShadeHit(uint2 h, float3 at, RtHit ht)
     return ht.emissive + ht.albedo * light;
 }
 
+// r_sparse: the pixel of a block (2 x 1, 2 x 2) that gets the ray this frame. Drawn afresh each frame, block by block. The pixel then shows its ray times
+// the block's size and the others nothing: right on average, and no two pixels ever share a ray, which is what Ray Reconstruction can average away. (A ray shown by a whole
+// block of 2 x 2 or 4 x 4 pixels is a light square to it, a detail it keeps.)
+// The trace is dispatched a thread a block, not a thread a pixel: rays then fill the graphics card's waves instead of one lane in four of each.
+uint2 SparseBlock() { return uint2(2, r_sparse == 2 ? 1 : 2); }
+uint2 Chosen(uint2 b) { const uint k = (Pcg(b.x + Pcg(b.y + Pcg(g_frame + 0x51ed270bu))) >> 8) % r_sparse, w = SparseBlock().x; return uint2(k % w, k / w); }
 [numthreads(8, 8, 1)]
 void trace(uint3 id : SV_DispatchThreadID)
 {
     GbufView v = View(); uint2 h = id.xy, px = h * r_ratio;
+    if (r_sparse > 1) {   // (ratio 1) this thread's block: all of it marked as not traced, then the chosen pixel goes on
+        const uint2 size = SparseBlock(), b = id.xy, c0 = b * size, take = Chosen(b);
+        for (uint k = 0; k < r_sparse; ++k) { const uint2 o = uint2(k % size.x, k / size.x); if (any(o != take)) { u_0[c0 + o] = float4(0, 0, 0, -1); u_1[c0 + o] = 0; } }
+        h = px = c0 + take;
+    }
     if (any(px >= uint2(v.rect))) return;
     float4 raw = float4(0, 0, 0, -1), geo = 0; float3 pos; float dist; float4 m; uint2 pick = 0;
     // REFL_NOGROUND: a pixel that does not face up is taken first (a rail over the road); an up-facing one is taken if the
@@ -272,7 +303,7 @@ void trace(uint3 id : SV_DispatchThreadID)
                 else if (r_flags & REFL_SKYCUBE) c = max(t_skyCube.SampleLevel(g_clampSampler, d, sqrt(a) * r_skyMips).rgb, 0);
                 else c = Sky(d);
             }
-            if (self) { c = 0; source = SRC_SKY; tHit = 0; }
+            if (self) { c = 0; source = SRC_SKY; tHit = (r_flags & REFL_RAWOUT) ? 0.01 : 0; }   // (REFL_RAWOUT: the surface itself, not the far distance)
             c = Finite(c);
             float l = Luma(c); if (l > r_clampLuma) c *= r_clampLuma / l;   // one ray into the sun's image would take the whole history to fade
             raw = float4(c, tHit); geo = PackGeo(n, alpha, source, min(dist, 60000.0), pick);
@@ -502,7 +533,18 @@ void atrous(uint3 id : SV_DispatchThreadID)
         if (rare) { nSum += cq.a * w; nW += w; w *= max(cq.a, 1e-3); }
         sum += cq.rgb * w; varSum += cq.a * w * w; wSum += w;
     }
-    u_0[h] = float4(sum / wSum, rare ? nSum / nW : varSum / (wSum * wSum));
+    float3 mean = sum / wSum;
+    // REFL_METAL, the last round: a traced pixel in a groove or on an edge has no neighbour that faces its way, so nothing above has averaged it, and its few rays
+    // stand as a light dot. It may be a quarter brighter than the second brightest of the eight around it, whichever way they face, and twice their mean.
+    if (!rare && (r_flags & REFL_METAL) && p_a >= 4) {
+        float l1 = 0, l2 = 0, all = 0; uint count = 0;
+        for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
+            int2 q = h + int2(x, y); if ((!x && !y) || any(q < 0) || any(q >= size) || t_geo.Load(int3(q, 0)).a <= 0) continue;
+            float l = Luma(t_a.Load(int3(q, 0)).rgb); if (l > l1) { l2 = l1; l1 = l; } else if (l > l2) l2 = l; all += l; ++count; }
+        float l0 = Luma(mean), most = min(1.25 * l2, 2 * all / max(count, 1u)) + 0.002;
+        if (count >= 3 && l0 > most) mean *= most / l0;
+    }
+    u_0[h] = float4(mean, rare ? nSum / nW : varSum / (wSum * wSum));
 }
 
 // ---- water (REFL_WATER) ---------------------------------------------------------------------------------------------
@@ -595,10 +637,20 @@ bool WaterAt(GbufView v, uint2 px, out float4 o)
 }
 
 // ---- to the game's resolution ---------------------------------------------------------------------------------------
+// REFL_RAWOUT: most of what flashes for a frame while the view turns (Ray Reconstruction has few old frames to weigh it against then) is one ray that came back from beside a lamp
+// among neighbours that did not. A ray is at most r_limit times as bright as the brightest of the traced pixels around it (R pixels each way); a lamp's reflection covers many and stays.
+// (For one ray in four pixels, which counts for four: flicker while standing 0.030 to 0.010 and 0.080 to 0.031. With a ray for every pixel or every other one it brings nothing and takes 3 to 5 % of the light.)
+float3 Limited(int2 px, float3 c, int2 last, int R)
+{
+    if (r_limit <= 0) return c;
+    float most = 0; for (int y = -R; y <= R; ++y) for (int x = -R; x <= R; ++x) { if (!x && !y) continue; const float4 q = t_a.Load(int3(clamp(px + int2(x, y), 0, last), 0)); if (q.a >= 0) most = max(most, Luma(q.rgb)); }
+    const float l = Luma(c), lim = r_limit * most + 0.01; return l > lim ? c * (lim / l) : c;
+}
 [numthreads(8, 8, 1)]
 void resolve(uint3 id : SV_DispatchThreadID)
 {
     GbufView v = View(); uint2 px = id.xy; if (any(px >= uint2(v.rect))) return;
+    if (r_flags & REFL_RAWOUT) u_1[px] = 0;   // no ray: what this pixel shows moves with the surface
     if (r_flags & REFL_WATER) { float4 wr; if (WaterAt(v, px, wr)) { u_0[px] = wr; return; } }
     float3 pos; float dist;
     if (!GbufSurface(v, px, pos, dist)) { u_0[px] = 0; return; }
@@ -608,7 +660,10 @@ void resolve(uint3 id : SV_DispatchThreadID)
     // in a dark room the chips left out stand as dark flecks inside the sheen (Mass Fusion's wall trim). The pixel's own gloss still
     // shapes the weight (ReflWeight below), smoothly.
     float4 mg = m;
-    if (r_flags & REFL_SOFTGATE) {
+    if (r_flags & REFL_METAL) {
+        if (!MetalAt(px) || abs(m.w * 255 - 1) < 0.25) { u_0[px] = 0; return; }
+        mg.xy = MetalAround(v, px, m.xy);
+    } else if (r_flags & REFL_SOFTGATE) {
         if (abs(m.w * 255 - 1) < 0.25) { u_0[px] = 0; return; }
         if ((r_flags & REFL_ENVONLY) && t_envmap.Load(int3(px, 0)).y <= 0.5 / 255) { u_0[px] = 0; return; }
         // nothing traced in the four traced pixels around: nothing to show whatever the gloss says (most of a frame leaves here, before the filter's reads)
@@ -627,6 +682,18 @@ void resolve(uint3 id : SV_DispatchThreadID)
     if (cover > 0 && (r_flags & REFL_ENVONLY) && t_envmap.Load(int3(px, 0)).y <= 0.5 / 255) cover = 0;
     if (cover <= 0) { u_0[px] = 0; return; }
     if (!haveN) n = GbufNormal(px); float alpha = ReflAlpha(mg.x);
+    if (r_sparse > 1) {   // a pixel of its own ray or none: how much the rays around brought, and from how far, is taken from the traced ones nearby that show the same surface
+        const int2 last = TracedSize(v) - 1; const float4 mine = t_a.Load(int3(px, 0)); const bool traced = t_geo.Load(int3(px, 0)).a > 0; const int R = 1; float metS = 0, hitS = 0, wS = 0;
+        for (int y = -R; y <= R; ++y) for (int x = -R; x <= R; ++x) { const int2 q = clamp(int2(px) + int2(x, y), 0, last); const float4 gq = t_geo.Load(int3(q, 0)); if (gq.a <= 0) continue;
+            float3 nq; float aq; uint sq; UnpackGeo(gq, nq, aq, sq); const float wq = pow(saturate(dot(n, nq)), 8) * exp(-abs(gq.a - dist) / (0.02 * dist + 1)) + 1e-4; const float tq = t_b.Load(int3(q, 0)).a;
+            metS += Met(sq) * wq; hitS += (tq > 0 ? 1 / tq : 0) * wq; wS += wq; }
+        const float own = cover, met = wS > 0 ? metS / wS : 0.5;
+        if (r_flags & REFL_RAWOUT) u_1[px] = wS > 0 ? (hitS > 0 ? min(wS / hitS, 65504.0) : 65504.0) : 0;
+        float3 c = traced ? Limited(px, mine.rgb, last, 2) * r_sparse : 0; const float3 env = (r_flags & REFL_ENVMAP) ? t_envmap.Load(int3(px, 0)).xyz : 0;
+        float w = ReflWeight((r_flags & REFL_W_GGX) ? 1u : 0u, m.x, m.y, dot(n, normalize(g_cameraPos - pos)), ReflGameEnvWeight(m.x, m.y, env), r_envGain);
+        if ((r_flags & REFL_W_ENVSCALE) && env.y > 0.5 / 255) w = max(w * min(50 * env.z * env.z, 1), saturate(ReflGameEnvWeight(m.x, m.y, env) * r_envGain));
+        u_0[px] = float4(c * w * own, own * saturate(met)); return;
+    }
     int2 size = TracedSize(v), base = int2(px / r_ratio), best = base; float2 f = r_ratio > 1 ? frac(float2(px) / r_ratio) : 0;
     float3 sum = 0; float wSum = 0, wBest = 0, met = 0, like = 0;   // met: the share of the lobe that brought something (REFL_MISSKEEP)
     for (int j = 0; j < (r_ratio > 1 ? 4 : 1); ++j) {
@@ -641,6 +708,7 @@ void resolve(uint3 id : SV_DispatchThreadID)
         if (p_a & 2) { float4 r = t_c.Load(int3(q, 0)); sum += r.rgb * RareShare(q, size, nq, gq.a, r.a) * w; }   // (rare light: t_a is the trace without it)
         if (r_flags & REFL_MISSKEEP) met += ((p_a & 1) ? t_d.Load(int3(q, 0)).w : Met(sq)) * w;   // p_a 1: t_d holds this frame's moments
     }
+    if (r_flags & REFL_RAWOUT) { const float tr = t_b.Load(int3(best, 0)).a; u_1[px] = wBest <= 0 || tr < 0 ? 0 : tr > 0 ? min(tr, 65504.0) : 65504.0; }   // (a ray that met nothing: the sky's distance)
     if (wSum < 1e-4) { u_0[px] = 0; return; }   // no traced pixel of this surface nearby: the game's cube map stays
     // REFL_NOGROUND: ground is not traced, so a ground pixel beside a traced top (the road beside a car's hood) finds only
     // that top's traced pixels, with next to no weight; normalised they would hand it the top's reflection whole
@@ -648,9 +716,9 @@ void resolve(uint3 id : SV_DispatchThreadID)
     // REFL_SOFTGATE shows the traced term on pixels that were not traced themselves, so a pixel may find a single traced pixel at the far corner
     // of its four, with next to no weight; normalised, that one sample (as bright as r_clampLuma lets a ray be) would be handed over whole and
     // stand as a soft bright dot on dark metal. The term fades with the weight found.
-    if (r_flags & REFL_SOFTGATE) ground *= saturate(2 * wSum);
+    if (r_flags & (REFL_SOFTGATE | REFL_METAL)) ground *= saturate(2 * wSum);
     cover *= ground; if (cover <= 0) { u_0[px] = 0; return; }
-    float3 c = sum / wSum;
+    float3 c = sum / wSum; if ((r_flags & REFL_RAWOUT) && r_ratio == 1) c = Limited(px, c, size - 1, 1);
     if (r_flags & REFL_MISSKEEP) cover *= saturate(met / wSum);   // (the colour already is: a ray that met nothing brought 0)
     if (r_debug >= 2) {
         float4 gq = t_geo.Load(int3(best, 0)); float3 nq; float aq; uint sq; UnpackGeo(gq, nq, aq, sq);

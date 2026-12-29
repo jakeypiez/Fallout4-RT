@@ -4,6 +4,9 @@ Written 2026-12-24 on branch `w3-hdr` (worktree `<worktrees>\hdr`, from `main` a
 the game.** What was run: the DLL and the changed game functions compile, the layer's suite passes, and the standalone
 test of section 8 on the RTX 5090 with NVIDIA's `nvngx_dlss.dll` and `nvngx_dlssd.dll` (310.9.16).
 
+**Section 11 (2026-12-28, branch `hdr-first`) is newer than the rest**: 16-bit targets behind the upscaler, the switch in the
+options window, live. Where it differs from sections 2 to 6, section 11 holds. It has run in the game (section 12).
+
 DLSS sits in the game's anti-aliasing slot today. In this engine that slot comes after the HDR effect (bloom, eye
 adaptation, tone map), depth of field and the colour LUT, so the upscaler is fed tone-mapped 0..1 colour and every
 effect before it works at render size on colour that is not anti-aliased (and, with ray tracing, noisy). With
@@ -107,7 +110,7 @@ back bilinearly. Five small draws and three copies a frame (about 0.1 ms by the 
 | Input | Value |
 | --- | --- |
 | Colour | RT 1, R11G11B10 float, linear, the top-left rectangle. No conversion |
-| Output | a writable R11G11B10 float texture of the output size, copied into RT 1 (the existing path of `DlssNative`; colour and output may be the same game target because the evaluate writes the copy) |
+| Output | since 2026-12-28 a 16-bit float texture of the output size, written as it is (section 11). Before: a writable R11G11B10 texture, copied into RT 1 |
 | Flags | `F4RHI_DLSS_HDR_FLAGS`, default 25: HDR (1) + auto-exposure (8) + motion vectors at render size (16). Not jittered vectors, depth not inverted |
 | Exposure | The game's eye adaptation exists only as the 1x1 luminance target, written **after** this point each frame (it holds last frame's value at stage 0, which is what an exposure input wants). SR: auto-exposure (the guide's recommendation when no exposure value is at hand). A 1x1 pass turning that luminance into DLSS's exposure scale (`key / luminance`) and passing it as `pInExposureTexture` is the alternative if auto-exposure ghosts in dark interiors: not built, because the key value has to be matched to the game's tone map in the game. RR takes no exposure |
 | Pre-exposure | 1 (the game does not pre-expose its scene colour) |
@@ -357,3 +360,92 @@ on this scene; how the game's picture looks is (G).
 Everything in section 7. The parts done blind, in the order of how likely they are to need a second pass: the VATS
 target read at ratio 1 (risk 5), the 3D interface without anti-aliasing (risk 1), auto-exposure in dark scenes (section 4), the second
 write of the dynamic triangle (risk 9), the depth-writing stretch through the layer (risk 10).
+
+## 11. 28 December 2026: 16-bit behind the upscaler, switched live
+
+Branch `hdr-first`; default off. Options window: "Upscale before
+effects", page Upscaling, no restart (the switch is read every 15 presents, and changes only between two frames).
+
+**Why more than the switch was needed.** Today DLSS is the last thing that averages: whatever rounding the game's
+targets do before it is smoothed away. In the new order nothing averages after it, so three things would have shown:
+
+| What | Why | Answer |
+| --- | --- | --- |
+| Contour lines in smooth areas (sky, walls in shade) | R11G11B10 has 6 bits (5 in blue) between two powers of two; tone map and colour tables then stretch those steps | From stage 0 to stage 2 two R16G16B16A16 float textures stand in for the game's targets 1 and 2 (`N11_StandIns`, `rhi/native/n11_context.h`: every view of the one is exchanged for the same view of the other while a pass is set up). The upscaler writes straight into the first; the second is the scratch for the stretches. After stage 2 the finished picture is drawn into target 1, for whoever reads it later |
+| Dark pixels below zero | The game's tone map has a contrast step that goes below 0 in the dark (in one graded setting 48 % of all values, to -0.12). R11G11B10 cuts that to 0, 16-bit keeps it, and a blur would spread it | The three replaced shaders of `rhi/hdr` end in `max(0, x)` (`HDR_POSITIVE`). Without HDR output the game's own arithmetic plus that one step is used in their place (`HdrOutPlain`), only when the switch was on at the start |
+| Steps in the 8-bit back buffer | no averaging after the last rounding | The pass-through in the anti-aliasing slot adds noise of one step when the back buffer has 8 bits (`F4RHI_DITHER=0`: off). HDR output has a 16-bit buffer and needs none |
+
+Also changed: stage 1 goes by "target 1 holds a full-size picture" alone, so held frames (menus) are right in either
+direction of a switch; `DlssHdrPresent` closes anything a skipped stage left open; the depth scratch has the render
+size (15 MB, was 33). Ray Reconstruction gets linear colour with its HDR flag, so its tone-map detour, and with it
+`F4RHI_DLSS_RR_HUE`, `_HEADROOM` and `_KNEE`, do nothing in this order: colours can differ a little from today's.
+Freeze-frame copies (targets 15 and 54) stay 8-bit, as in the game.
+
+**Tests** (RTX 5090, 3840x2160 output, quality):
+
+- `rhi/dlss/test/build_stage.ps1 -Run` (new; `-Time` for the times): a small stand-in for the game drives the exported
+  stages with four effects between them. 15 of 15 with Super Resolution and with Ray Reconstruction: switching on and
+  off while running, ratios and jitter put back, a held picture, the switch turned off while one is held, a stage left
+  out. Error in a smooth area of the finished 8-bit picture, in steps of 1/255: Ray Reconstruction 0.35 (worst 1.37),
+  was 1.01 (4.31) without the 16-bit textures and the noise; Super Resolution 0.34 (1.42), was 0.80 (4.79).
+- `rhi/hdr/test`: 125 of 125, with the game's own shader code, with values below zero.
+- `rhi/test_native.ps1`: 114 of 114 with and without two workers; new: `S22k_ViewsStoodIn`.
+- Section 8's test again: Ray Reconstruction 1.20 -> **0.68** still, 1.24 -> **0.67** moving; Super Resolution 1.71 ->
+  0.94 and 2.02 -> 1.27.
+- **Dark rooms** (`-light <factor>`, the scene's light times that): with 1/64 Ray Reconstruction is at 0.68 / 0.67, with
+  1/512 at 0.92 / 0.84, still under today's 1.20 / 1.24. Super Resolution at 1/512 is worse than today where something
+  moves (5.03 against 3.52).
+- **Speckles** (`rr_test -specks -today`): raw highlights now reach the model without the tone map's compression.
+  Reflections with one ray per pixel: error 0.335 against 0.446, change from picture to picture 0.054 against 0.040
+  grey levels. One ray for 4x4 pixels is about equally bad in both. Dark room with indirect light at full resolution
+  (the default): no specks in either order, error 2.08 against 3.34. Indirect light at half resolution (not the default):
+  **more** specks, 4491 against 3382.
+
+**Cost.** In that small chain the whole frame takes 0.13 to 0.17 ms more with Ray Reconstruction and 0.31 ms more with
+Super Resolution; the game's own figures are in section 12. Video memory:
++132 MB for the two textures, less 66 MB (no writable copy) and about 95 MB (no detour textures) when the game starts in
+this order; switched on later, those two stay allocated.
+
+**Look for in the game**, besides section 7: edges of the Pip-Boy, scopes and workbench models (risk 1), bloom around small
+lamps, colours in shade, reflections on metal while walking, a hitch at the first switch (shaders and the feature are
+made then).
+
+## 12. In the game, 28 December 2026
+
+RTX 5090, 3840x2160 at quality (2561x1440 rendered), HDR output, Ray Reconstruction and all ray-traced features on, the switch
+turned over while the game ran, six short launches. No fault, no device error, no stall beyond the first switch.
+
+| Place | Frame time today | New order | Difference (two passes) |
+| --- | --- | --- | --- |
+| Mass Fusion, lobby | 11.06 / 11.12 ms | 11.44 / 11.48 ms | +0.38 / +0.36 |
+| Concord, street, 11:00 | 8.12 / 8.28 ms | 8.37 / 8.41 ms | +0.25 / +0.13 |
+| Diamond City, entrance, 21:00 | 9.49 / 9.58 ms | 9.83 / 9.86 ms | +0.34 / +0.28 |
+
+Video memory: at most 13.9 GB on the card in that run (everything on it counted).
+
+**Steadier.** View standing still, 16 frames in a row; share of pixels that change by more than 4 levels of 255 from one frame to
+the next, in the dark parts of the picture: Mass Fusion 0.116 % -> 0.001 %, Diamond City 0.127 % -> 0.039 %, Concord 0.006 % ->
+0.019 % (branches moving in the wind, drawn finer). In middle tones 0.045 -> 0.007, 0.037 -> 0.000, 0.084 -> 0.151 %.
+
+**Dark rooms are darker, and that is right.** At Mass Fusion the floor and the walls in shade lose 3 to 10 levels. The model's
+input and output of one frame (`F4RHI_DLSS_RR_DUMP=1`) show why. The light itself goes through unchanged (floor 0.118 / 0.151 /
+0.158 thousandths in, 0.111 / 0.146 / 0.155 out). Today's order lifts the black: the game's own tone-mapped picture has 0.3 / 0.5
+/ 0.8 on the wall to the right, Ray Reconstruction makes 3.7 / 4.1 / 4.3 of it, the new order shows 0.0 / 1.0 / 2.2. The cause is
+the averaging after the tone map: its contrast step has cut the dark samples to 0 and left the bright ones. The grey in
+shade was also less colourful (the sign's red leaned to orange). At night and in daylight outdoors the means agree within 1 to
+4 levels.
+
+**Skies.** Blue of the day sky at Concord: two values, 199 and 203, hold two thirds of the patch today (contour lines); in the
+new order the values run evenly from 201 to 210.
+
+**Menus.** The pause menu with its blurred picture is right in both orders.
+
+**The normal picture (SDR) and the defaults of a release.** One launch without any setting of our own but this switch, on from the
+start and turned over while the game ran: no fault. Red Rocket at noon 7.94 -> 8.30 ms. The Pip-Boy with its glass, indoors and
+outdoors, is the same in both orders, its edge line a little finer in the new one.
+
+**FSR and XeSS.** One launch each (FSR 3.1.6, XeSS 2.0.2, both at quality, SDR), Red Rocket at noon, old and new order: no fault, no
+frame failed, the same picture with slightly finer twigs. FSR takes 0.52 ms on the card before and 0.53 ms after, XeSS 1.29 and
+1.29. The frame times (6.37 and 6.36 ms, 6.36 and 6.59 ms) stand at the display's own limit and say little. Not tried with HDR output.
+
+**Not seen in the new order:** VATS, scopes, workbenches, depth of field in talks, Super Resolution without Ray Reconstruction.

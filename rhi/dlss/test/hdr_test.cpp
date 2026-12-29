@@ -18,7 +18,9 @@
 // render size on unresolved colour costs on top), 2560 x 1440 -> 3840 x 2160, against a converged reference at
 // 3840 x 2160 that had the same post effects applied at output size.
 //
-//   hdr_test.exe [folder] [-quick]     pictures and NGX's logs go to the folder (default .local\hdr_test)
+//   hdr_test.exe [folder] [-quick] [-light <factor>]     pictures and NGX's logs go to the folder (default .local\hdr_test)
+// -light: the scene's light times this, and the display transform takes it back (a dark room, which the game's exposure
+// brings up after the upscaler): shows whether the upscalers mind how dim the linear picture is.
 #include "rr_test_body.h"
 #include "hdr_test_post_cs.h"
 
@@ -30,14 +32,14 @@ static Img ReferenceDisplay(Size& full)
     rtp::Frame f; f.c.size[0] = (float)kOutW; f.c.size[1] = (float)kOutH; f.c.invSize[0] = 1.0f / kOutW; f.c.invSize[1] = 1.0f / kOutH;
     full.p.Bind(list.Get(), f);
     ID3D12Resource* in[6] = { nullptr, nullptr, refTex.Get() }; ID3D12Resource* out[3] = { outDisplay.Get() };
-    Transition(out[0], kRead, kWrite); full.p.Custom(list.Get(), psoTonemap.Get(), "(test) display", kOutW, kOutH, in, out, 0, 0, false); Transition(out[0], kWrite, kRead);
+    Transition(out[0], kRead, kWrite); full.p.Custom(list.Get(), psoTonemap.Get(), "(test) display", kOutW, kOutH, in, out, 0, gLight, false); Transition(out[0], kWrite, kRead);
     return ReadBack(outDisplay.Get());
 }
 
 int main(int argc, char** argv)
 {
     std::string out = ".local\\hdr_test"; bool quick = false;
-    for (int i = 1; i < argc; ++i) { if (!strcmp(argv[i], "-quick")) quick = true; else out = argv[i]; }
+    for (int i = 1; i < argc; ++i) { if (!strcmp(argv[i], "-quick")) quick = true; else if (!strcmp(argv[i], "-light") && i + 1 < argc) { const float f = (float)atof(argv[++i]); if (f > 0 && f != 1) memcpy(&gLight, &f, 4); } else out = argv[i]; }
     CreateDirectoryA(".local", nullptr); CreateDirectoryA(out.c_str(), nullptr); out += "\\"; setvbuf(stdout, nullptr, _IONBF, 0);
     W = kOutW; H = kOutH; RW = W; RH = H;
     {

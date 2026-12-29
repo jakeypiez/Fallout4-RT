@@ -4,11 +4,11 @@ This document describes every change made by this project to Fallout 4 (PC, vers
 how, and why. It is written for readers who know graphics programming but not this code base. It was written on
 2026-12-25 from the repository at commit `8c85eaf2`, from the design documents in `docs/port/`, the checks in
 `BASELINE_CHECKS.md` (cited by ID, for example **R4** or **P10**) and the commit history (493 commits between
-2026-12-23 and 2026-12-25). It was brought up to **version 1.2** on 2026-12-28: [section 1.4](#14-what-version-12-added) lists
-what that version added, and the sections it names describe it.
+2026-12-23 and 2026-12-25). It was brought up to version 1.2 and then to **version 1.3**: [section 1.4](#14-what-version-12-added) and
+[section 1.5](#15-what-version-13-added) list what each added, and the sections they name describe it.
 
 Some documents cited below are the project's working log and are not part of the published tree
-(BASELINE_CHECKS.md with its check IDs, HANDOFF.md, HANDOFF_STATE.md, ingame_testing.md, hitches.md, main_thread_cost.md, dlss_rr.md and
+(BASELINE_CHECKS.md with its check IDs, HANDOFF.md, HANDOFF_STATE.md, ingame_testing.md, hitches.md, main_thread_cost.md, dlss_rr.md, options_menu.md and
 other design documents that `docs/port/` does not hold). The citations are kept so that statements stay traceable inside the project.
 
 Conventions used throughout:
@@ -50,7 +50,7 @@ function, that compiles to the game's own machine code. On top of it this projec
    reflections on glossy metal, sun shafts, all through inline ray queries (DXR 1.1) against a scene built from the
    game's own meshes.
 3. **Added DLSS super resolution with Ray Reconstruction, HDR output and NVIDIA Reflex**, plus the fixes those needed
-   in menus and loading screens, hitch and load-time work, and rows for the new settings in the game's own
+   in menus and loading screens, hitch and load-time work, and a window for the new settings, opened from the game's own
    Settings > Display menu.
 
 Close to 60 game functions were changed (table in [2.4](#24-game-functions-changed)). Each change looks an export of
@@ -107,18 +107,23 @@ cascades out altogether, and drawing fewer pixels.
 | Contact shadows (depth-buffer march) | in the play configuration | `F4RHI_CONTACTSHADOWS=1` |
 | One-bounce indirect light | in the play configuration | `F4RHI_GI=1` |
 | Lamp shadows; fill lights dimmed to a half | in the play configuration | `F4RHI_LIGHTSHADOWS=1`, `_LIGHTFILL=2`, `_LIGHTFILL_SCALE=0.5` |
-| Lite reflections on glossy metal | built, adopted, then shelved: off by default, offered in the Display menu ([3.7](#37-reflections)) | `F4RHI_RTREFLECT=lite` |
+| Metal told apart from paint, rust and wood | built, off by default, a row in the options window ([3.2](#metal-told-apart-from-paint-rust-and-wood-f4rhi_metal)) | `F4RHI_METAL=1` |
+| Ray-traced reflections on metal, raw rays to Ray Reconstruction | built, off by default, a row in the options window ([3.7](#37-reflections)) | `F4RHI_RTREFLECT=metal`, `_RTREFLECT_RAYS` |
+| Lite reflections on glossy metal | built, adopted, then shelved; replaced by the metal profile ([3.7](#37-reflections)) | `F4RHI_RTREFLECT=lite` |
 | HDR highlights kept through Ray Reconstruction | in the play configuration ([3.10](#310-dlss-ray-reconstruction-hdr-reflex)) | `F4RHI_DLSS_RR_HEADROOM=1` |
 | Traced sun shafts, packed and strided | in the play configuration | `F4RHI_GODRAYS=1` and four more |
 | FSR and XeSS in DLSS' place | built (each needs its SDK at build time and its file to run), chosen in the menu; tried on an NVIDIA card only ([3.10](#310-dlss-ray-reconstruction-hdr-reflex)) | `F4RHI_UPSCALER=fsr`, `xess` |
 | Ground fog with sunbeams; colour rows; bounced-light strength | in the play configuration | `F4RHI_AIR=0.25`, `_FOG_STYLE`, `_DLSS_RR_HUE`, `_GI_COLOUR`, `_GI_SUNSCALE`, `_HDR_COLOUR`, `_FAR_COLOUR` |
 | Scene walk, registrations and poses off the main thread | in the play configuration | `F4RHI_SCENEEARLY`, `_SCENEDEFER`, `_FEEDLATE` (1 unless set to 0) |
-| Recorded walk and frame counter for comparison films | built, switched off | `F4RHI_PATH`, `F4RHI_COUNTER` |
+| Frame counter | off by default; since 1.3 a row in the options window ([3.15](#315-comparison-films-a-recorded-walk-and-a-frame-counter)) | `F4RHI_COUNTER` |
+| Recorded walk for comparison films | built, switched off | `F4RHI_PATH` |
 | DLSS, Ray Reconstruction, HDR10, Reflex | in the play configuration | `F4RHI_DLSS` (`quality` built in; `balanced` in the development runs), `_DLSS_RR`, `_HDR`, `_REFLEX` |
 | Render-scale fixes: loading screens, Pip-Boy, effects after DLSS, sun glare, pause menu | in the play configuration | `F4RHI_LOADSCALE`, `_PIPBOYSCALE`, `_POSTSCALE`, `_FLARESCALE`, `_MENUSCALE` |
 | Hitch and load work: structure pool, read batching, helper threads, release budget, heap pool, load hold, precise frame delta, visibility-query switches | in the play configuration | see [3.12](#312-performance-hitches-and-loading) |
-| Rows in the game's Settings > Display | in the play configuration | `F4RHI_OPTIONS_INGAME=1` |
+| Rows in the game's Settings > Display | in the play configuration: three, or all of them when the window is off | `F4RHI_OPTIONS_INGAME=1` |
+| Options window, opened from Settings > Display or with F10 | built, on by default, run in the game in one short session ([3.13](#313-in-game-display-options)) | `F4RHI_OPTIONS_WINDOW` |
 | Pip-Boy light with shadows, or as a flashlight | shadows in the play configuration; flashlight selectable in the menu ([3.6](#36-lamp-shadows-fill-lights-and-other-local-lights)) | `F4RHI_PIPBOYLIGHT_MODE` |
+| Fallout Classic, the game from above with fights in turns (`rhi/classic/`) | built, switched off; its documents and its shader package belong to the branch `fallout-classic` | `F4RHI_CLASSIC` |
 | Emissive shapes as lights | built, switched off | `F4RHI_EMISSIVE_LIGHTS` |
 | Path tracing: up to eight bounces, reflections included | built, off by default, a step of the menu's "Ray tracing quality" ([3.13](#313-in-game-display-options), `rt_path.md`) | `F4RHI_RTQUALITY=path` |
 | Full reflection profile; water reflections | built, switched off (path tracing runs the full profile at one ray a pixel) | `F4RHI_RTREFLECT=1`, `_RTREFLECT_WATER` |
@@ -126,7 +131,8 @@ cascades out altogether, and drawing fewer pixels.
 | NRD denoisers | built (optional at build time), switched off | `F4RHI_RTDENOISE=nrd` |
 | Light through thin surfaces; glass in the ray scene; ray-traced ambient occlusion | built, switched off | `F4RHI_RTTRANSMIT`, `_RTGLASS`, `_AO` |
 | Forward-lit surfaces (effects, water) under the traced sun | built, switched off | `F4RHI_DXIL_RT` |
-| DLSS before post-processing; motion-vector corrections | built, switched off | `F4RHI_DLSS_HDR`, `_MV` |
+| Upscaler before bloom, tone map and depth of field | built, off by default; the live row "Upscale before effects" ([3.10](#310-dlss-ray-reconstruction-hdr-reflex)) | `F4RHI_DLSS_HDR` |
+| Motion-vector corrections | built, switched off | `F4RHI_MV` |
 | Frame generation | built, switched off; a row in the menu | `F4RHI_FG` |
 | Feedback occlusion culling | built, switched off | `F4RHI_CULL` |
 | Worker-thread command recording | built, switched off | `F4RHI_GEO_WORKERS` |
@@ -159,6 +165,23 @@ Version 1.0 is of 2026-12-26, version 1.2 of 2026-12-28; a 1.1 was not published
 | Built and left off: the job that hands loaded files to the world gets less time a frame at high frame rates; cells attached in steps | `F4RHI_GAME_POSTLOAD`, `F4RHI_GAME_CELLSTEPS` | section 4.2 |
 
 One game function was changed for it (`Main::Swap`, [2.4](#24-game-functions-changed)); everything else is in the module.
+
+### 1.5 What version 1.3 added
+
+`docs\release\RELEASE_NOTES_1.3.md` is the short form.
+
+| Change | Switch | Where |
+|---|---|---|
+| Metal told apart from paint, rust and wood, and drawn as metal; off by default | `F4RHI_METAL` | [3.2](#metal-told-apart-from-paint-rust-and-wood-f4rhi_metal); `materials.md` |
+| Ray-traced reflections on metal: raw rays to Ray Reconstruction, a ray for every pixel; off by default | `F4RHI_RTREFLECT=metal`, `F4RHI_RTREFLECT_RAYS`, `_LIMIT`, `_HIT` | [3.7](#37-reflections); `rt_reflections.md` section 9 |
+| Ray Reconstruction is told how far each reflection ray went | `F4RHI_RTREFLECT_HIT` | [3.10](#310-dlss-ray-reconstruction-hdr-reflex) |
+| The options window; on by default, run in the game in one short session | `F4RHI_OPTIONS_WINDOW` | [3.13](#313-in-game-display-options) |
+| The frame counter has a row, can be switched while playing and is drawn under HDR output; off by default | `F4RHI_COUNTER` | [3.15](#315-comparison-films-a-recorded-walk-and-a-frame-counter) |
+| The code of Fallout Classic is part of the module, switched off | `F4RHI_CLASSIC` | the branch `fallout-classic`, `docs/classic/` |
+| All rays of a shader share one ray query: two to three times as fast on an RX 7800 XT, no change on an RTX 5090 (by StarMrGamer, pull request 4) | build option `RT_ONE_QUERY` | [3.5](#one-ray-query-for-all-rays-of-a-shader-rt_one_query); `rhi/rt/one_query.ps1` |
+| The build scripts find the Windows SDK on any drive | `F4_WINDOWS_SDK` (environment, optional) | `devtools/find_sdk.ps1`, `devtools/shaders/sdk.py` |
+
+No game function was changed for it: the executable of 1.2 is the executable of 1.3.
 
 ---
 
@@ -201,7 +224,7 @@ runs on the native layer's own device and queue.
 
 ### 2.3 The options system and its precedence
 
-More than 400 `F4RHI_*` switches exist; most are tuning and diagnostics. The 54 that a player might set are also rows of
+More than 400 `F4RHI_*` switches exist; most are tuning and diagnostics. The 65 that a player might set are also rows of
 one table in `rhi/options/options.h` (name, label, group, type, live or restart, range, built-in default). Every read
 of a table switch goes through `f4opt::Env`, a drop-in for `GetEnvironmentVariableA`, which answers in this order:
 
@@ -558,6 +581,14 @@ Seen in play after 1.0. Four causes, each with a live setting:
 - **Distant surfaces** (`F4RHI_FAR_COLOUR`, 1.25): deliberately richer; kept.
 A fifth, smaller one was an error and has no menu row: walls made of one sheet let the sun through to their backs
 (`F4RHI_BACKSUN=2` restores it). No cost measured (7.94 -> 7.99 ms in the street, 6.48 -> 6.47 ms indoors).
+#### Metal told apart from paint, rust and wood (`F4RHI_METAL`)
+
+- **Problem:** the G-buffer has no channel for metal, so steel is lit like painted wood: a flat body colour and a weak white highlight.
+- **What:** each material file is judged once as the game reads it, from what the file itself says (its reflection image, its template, its name, a short
+  list of corrections); mods' files are judged the same way. The answer travels in the albedo target's alpha, and the composite decides per pixel what is bare metal:
+  less body colour, stronger reflections in the metal's own colour. Document `materials.md`.
+- **State:** off by default, a row in the options window ("Metal surfaces", after a restart). Tried in the game. Its traced reflections: [3.7](#37-reflections).
+
 #### Forward-lit surfaces under the traced sun (built, switched off)
 
 - **Finding:** in the original, no blended surface in the main view samples the sun's shadow map, so smoke or glass
@@ -791,8 +822,8 @@ See [3.12](#312-performance-hitches-and-loading): these are hitch fixes to the s
 
 #### First-person body shadow (abandoned)
 
-`F4RHI_PLAYERSHADOW` made the hidden third-person body cast a traced shadow in first person. After playing, the project's owner
-found it did not play the right animation in first person and asked for it to be undone. It is off by default, has
+`F4RHI_PLAYERSHADOW` made the hidden third-person body cast a traced shadow in first person. In play it did
+not show the right animation in first person, and it was undone. It is off by default, has
 no menu row, and the code is kept in `rhi/sun/casters.inl`.
 
 ### 3.5 Indirect light (GI)
@@ -833,6 +864,18 @@ same rays on over up to eight bounces, in place of the last point of the list be
   the flashlight on 7.0 to 7.4. Mean brightness One / Many / Many, brighter: 16.2 / 19 / 35.5 and 10.1 / 12.7 / 28.5.
 - **State:** off by default; the darker look was preferred. The cache is emptied on entering another interior. It
   takes 24 MB whenever indirect light is on.
+
+#### One ray query for all rays of a shader (`RT_ONE_QUERY`)
+
+- **By** StarMrGamer (pull request 4).
+- **Problem:** the trace functions of `rt_common.hlsli` are inlined at every call, so the indirect trace held 13 `RayQuery` objects although its
+  rays never overlap. Mesa's Vulkan driver for AMD gives each query a stack of its own.
+- **What:** with `RT_ONE_QUERY` they share one. The builds define it for the eight shaders that trace (`rhi/rt/one_query.ps1`): the indirect trace,
+  sun shadows, lamps, both reflection traces, ReSTIR's two and the radiance cache. "First hit is enough" is a flag of the trace now, not of the type.
+- **Measured by the author** (RX 7800 XT, Linux, Proton, 2560 x 1440 with FSR 4 Quality, version 1.2, mean of two runs): indirect trace 8.0 to 2.5 ms
+  in Boston, 8.2 to 2.6 in Sanctuary, 15.7 to 5.5 in Mass Fusion; the frame 18.4 to 13.0, 17.9 to 12.1 and 27.9 to 16.0 ms.
+- **Measured here** (RTX 5090): every ray pass of `rt_test` within 1 % at 2560 x 1440 in 3840 x 2160 (two runs each); 51 of 51 test pictures the same
+  byte for byte. On the walk through Boston: indirect trace 1.277 and 1.278 ms, frame 7.94 and 7.92 ms (one lap each).
 
 #### Tried and left out
 
@@ -917,7 +960,7 @@ too (`F4RHI_PIPBOYLIGHT_MODE=1`). Emissive lights are **built, switched off**. C
 
   With fills at full strength the room reads as lit from nowhere (in the office, 64 % of the local light on screen
   comes from 12 fills). With fills removed most of the room is black, and further GI bounces do not replace them
-  (the near half of the office measures 12.2 with one bounce and 12.2 to 12.4 with two or all). The project's owner chose mode 2
+  (the near half of the office measures 12.2 with one bounce and 12.2 to 12.4 with two or all). Mode 2 was chosen
   at 0.5.
 - **Bulb inside its shade (`F4RHI_LIGHTSHADOWS_SHADE`):** the game puts a light at the bulb, inside the lamp's mesh.
   A fixture found by a nearby glowing shape stops its rays past that shape, up to this many units (built-in 64; 40
@@ -929,12 +972,11 @@ too (`F4RHI_PIPBOYLIGHT_MODE=1`). Emissive lights are **built, switched off**. C
   pass's list (`rhi/rt/rt_emissive.h`), at most 32 a frame.
 - **In the game (2026-12-25, single launches):** Mass Fusion lobby: 32 lights made, a planter and a floor patch lit
   that were dark, +0.3 ms (8.27 against 7.95 ms). Valentine's office and Goodneighbor: no visible change, no cost.
-- **Why off:** it works, there is little to see, and it costs 0.3 ms where it acts. The decision is the owner's and is
-  open.
+- **Why off:** it works, there is little to see, and it costs 0.3 ms where it acts. Whether it stays off is open.
 
 #### The Pip-Boy light (in the play configuration: shadows)
 
-The Display row "Pip-Boy light" is at "Shadows" by default; "Game's own" and "Flashlight" can be chosen while playing.
+The row "Pip-Boy light" is at "Shadows" by default; "Game's own" and "Flashlight" can be chosen while playing.
 The first version failed its first run in the game; the version in this tree is the rework (`rt_pipboy.md`, section 7).
 
 - **Problem:** the player's own light (Pip-Boy or power-armour headlamp, created by
@@ -968,10 +1010,21 @@ The first version failed its first run in the game; the version in this tree is 
 
 ### 3.7 Reflections
 
-**State: shelved. Reflections are off by default** (`F4RHI_RTREFLECT=0`). The lite profile was built, adopted into
+**State: the metal profile (`F4RHI_RTREFLECT=metal`) is the one to use; off by default, a choice of the row "Reflections" (Off / On / Lite /
+Metal).** The rest of this section is the way there. The lite profile was built, adopted into
 the play configuration and then taken out again because of a speck pattern on dark metal (see "Shelved" below). All
-of it stays in the code and the Display menu still offers the row "Reflections": Off / On / Lite (metal). The full
-profile and water are **built, switched off**. Check **R12**; document `rt_reflections.md` (last section).
+of it stays in the code. The full profile and water are **built, switched off**. Check **R12**; document `rt_reflections.md` (last section).
+
+#### The metal profile (`F4RHI_RTREFLECT=metal`, needs `F4RHI_METAL=1` and Ray Reconstruction)
+
+- **What:** surfaces whose material is metal, as whole parts, get reflection rays, one for every pixel. The raw rays go to Ray Reconstruction
+  with the distance each went; the pass has no filter or history of its own.
+- **Why it works where lite did not:** lite handed over one filtered ray for 16 pixels. Ray Reconstruction keeps spots of that size as detail,
+  which was the blinking pattern on dark metal.
+- **How many rays** (`F4RHI_RTREFLECT_RAYS` = 4 / 2 / 1, live, menu row "Metal reflection rays"): one pixel in 4, in 2, or every one (default since 28 Dec 2026: fewer left fine dark grain on bright metal), which is steadiest
+  while the view turns. At 1 in 4 a lone bright ray is held to twice its brightest neighbour (`F4RHI_RTREFLECT_LIMIT`).
+- **In the game (2026-12-28, 3840 x 2160, HDR, every play feature on, DLSS balanced):** every pixel +1.06 ms in the Mass Fusion lobby, +0.89 ms in ArcJet, +0.27 ms at the
+  Red Rocket station; 1 in 2 +0.74 ms, 1 in 4 +0.55 ms (lobby). Flicker standing 0.004 % against 0.192 % with lite's arrangement. `rt_reflections.md` section 9.
 
 #### The full profile (`F4RHI_RTREFLECT=1`; built, switched off; run by path tracing)
 
@@ -1053,8 +1106,8 @@ profile and water are **built, switched off**. Check **R12**; document `rt_refle
   - A hit in the reflector's own plane counts as a miss.
   - Non-number ray colours and history are dropped.
   - The contact-shadow march takes its slope allowance from the depth buffer as well as the normal.
-- **In the game (DLSS balanced, nine launches):** no black shapes and no measurable cost. The shapes the project's owner saw
-  were never reproduced in a test picture, so whether they are gone is the owner's to confirm.
+- **In the game (DLSS balanced, nine launches):** no black shapes and no measurable cost. The shapes seen while playing
+  were never reproduced in a test picture, so whether they are gone is not confirmed.
 
 #### Open and rejected
 
@@ -1099,14 +1152,14 @@ profile and water are **built, switched off**. Check **R12**; document `rt_refle
 
 #### Ground fog (`F4RHI_AIR`)
 
-**State: in the play configuration at 0.25, live row "Ground fog" (0 to 3) in Settings > Display; the row "Fog and sunbeams" switches
+**State: in the play configuration at 0.25, live row "Ground fog" (0 to 3); the row "Fog and sunbeams" switches
 between it ("Soft beams") and the clear air of version 1.0 ("Clear air").** The shaft trace also carries a height fog with the
 thickness and colours of the current weather, drifting and lit by the sun only where the sun reaches it. Cost at most 0.03 ms a
 frame by day at 3840 x 2160. Needs God rays. Details: `water.md`, "Ground fog".
 
 #### Grass distance (`F4RHI_GRASS_FAR`)
 
-**State: built, off by default, live row "Grass distance" (Game's own / Far / Farthest) in Settings > Display.** Code
+**State: built, off by default, live row "Grass distance" (Game's own / Far / Farthest).** Code
 `rhi/grass/far_grass.inl`.
 
 - **Problem:** the game grows grass only on the 5 x 5 cells it has loaded, about 146 m in each direction. A longer fade distance
@@ -1163,7 +1216,7 @@ DLSS before post-processing, motion-vector corrections and frame generation are 
   [3.11](#311-menus-and-screens-under-a-render-scale).
 - **Sizes at 3840 x 2160:** quality 2561 x 1440 (the game keeps ratios in steps of 1/1024); balanced 2227 x 1255;
   performance 1920 x 1080; `dlaa` at full size.
-- **The 4K rewrite (commit `8698b73e`).** At 3840 x 2160 the project's owner found quality mode warbling around moving things
+- **The 4K rewrite (commit `8698b73e`).** At 3840 x 2160 quality mode was found warbling around moving things
   and aliased. Four faults:
   1. Motion vectors are one per rendered pixel; DLSS had not been told so.
   2. The game's jitter sequence has 8 phases; upscaling wants 8 x (output/render)^2. `F4RHI_Jitter`, called from
@@ -1181,7 +1234,8 @@ DLSS before post-processing, motion-vector corrections and frame generation are 
   light then goes through this project's own denoiser. One that cannot run is replaced by one that can, and the log says why.
 - **Measured** (3840 x 2160 from 2560 x 1440, a street in the morning, one launch each): 8.50 ms with DLSS and Ray Reconstruction, 6.36 with
   FSR 3.1.6, 6.38 to 6.53 with XeSS 2.0.2; the last two at the test display's frame limit.
-- **Not tried:** any AMD or Intel card, and so FSR's machine-learning model. Document `upscalers.md`.
+- **Not tried by us:** any AMD or Intel card, and so FSR's machine-learning model. StarMrGamer runs version 1.2 with FSR 4 on a Radeon RX 7800 XT
+  under Linux (pull request 4). Document `upscalers.md`.
 
 #### Ray Reconstruction (`F4RHI_DLSS_RR=1`)
 
@@ -1189,8 +1243,8 @@ DLSS before post-processing, motion-vector corrections and frame generation are 
   super resolution (`rhi/dlss/f4rr.cpp`). Every traced pass hands over one raw sample a pixel, with white noise in
   place of blue noise.
 - **Guides, derived from the game's G-buffer:** diffuse albedo; specular albedo from gloss and specular strength (the
-  mapping of [3.2](#32-shaders-from-fxc-bytecode-to-dxc)); world normals with roughness; depth; motion. Not supplied:
-  specular hit distance.
+  mapping of [3.2](#32-shaders-from-fxc-bytecode-to-dxc)); world normals with roughness; depth; motion; with reflections on metal the specular
+  hit distance as well ([3.7](#37-reflections)).
 - **Colour space:** the hook is after tone mapping. Fed tone-mapped colour directly the model's error was 24 grey
   levels against 0.6, so colour is taken to a linear stand-in and back around the model (error 1.2).
 - **Offline (2560 x 1440 to 3840 x 2160, error against a converged reference):** own denoiser with super resolution
@@ -1266,13 +1320,16 @@ DLSS before post-processing, motion-vector corrections and frame generation are 
     as before.
 - **Open:** the knee on its own.
 
-#### DLSS before post-processing (`F4RHI_DLSS_HDR=1`; built, switched off)
+#### DLSS before post-processing (`F4RHI_DLSS_HDR=1`; off by default, the row "Upscale before effects")
 
 The anti-aliasing slot is after bloom, tone mapping and depth of field, so DLSS sees tone-mapped colour. This switch
 evaluates DLSS on the linear HDR scene colour at the end of `DrawWorld::Render_PreUI` 0x142857480 and runs the
 game's post-processing at output size (`DrawWorld::Imagespace` 0x142857110, pause blur 0x140d3e270). Offline it
-halves the error against a converged reference. It was never run in the game. Parts of it are reused by the
-menu fixes of 3.11.
+halves the error against a converged reference. In the game it costs 0.1 to 0.4 ms a frame at 4K, the picture is steadier and
+skies lose their contour lines; dark rooms look darker, because today's order lifts black. Parts of it are reused by the
+menu fixes of 3.11. Since 28 December the effects behind the upscaler work in 16-bit textures that stand in for the
+game's targets 1 and 2 (no contour lines), and the switch works while playing (`docs/port/dlss_hdr.md`, sections 11 and 12).
+FSR and XeSS run in the same place.
 
 #### Motion vectors (`F4RHI_MV`; built, switched off)
 
@@ -1294,7 +1351,8 @@ edit. None has been run in the game (**D1** open).
     extended to the display's peak.
   - An encoding pass at Present scales by paper white (`F4RHI_HDR_PAPERWHITE`, 200 nits), clamps at peak
     (`F4RHI_HDR_PEAK`, the display's report) and encodes.
-- **Tests:** 85 of 85 offline checks. With peak set equal to paper white the replacement is identical to the game's
+- **Switching it off:** the row "HDR output" on the page Picture (restart), `F4RHI_HDR=0` in `f4rhi.ini`, or HDR off in Windows.
+- **Tests:** 125 of 125 offline checks. With peak set equal to paper white the replacement is identical to the game's
   bytecode on 65,536 pixels.
 - **In the game (HO1, 2026-12-25):** 3 of 3 shaders replaced, 6,600 presents encoded with none failed, no cost seen.
   The look on the display is a person's check.
@@ -1339,7 +1397,7 @@ and code that the game never ran under a scale assumes the whole target.
 | VATS drawn in a quarter of the screen | An effect drawn after DLSS takes the output-size picture but the render-scale viewport | After such an evaluate the DLL stretches depth and holds ratio 1 until the effects end (DLL only) | `F4RHI_POSTSCALE=1` | Not yet confirmed by a person |
 | Sun glare visible through buildings | The lens flare's visibility test (0x14281a180) reads depth at unscaled screen positions | Positions are multiplied by the ratio at upload (`F4RHI_FlareScale`) | `F4RHI_FLARESCALE=1` | Picture pair (glare through a wall gone) |
 | A patch of water flashes bright pink or green for a frame | The game writes the lamps' places and colours only for shaders with constant 15; no water shader has it, so the lamp pass read leftovers (0x14288d3e8; in the game as shipped) | Asks for constant 16; lamps that do not light water are written black | none | River view: 10 of 108 pictures before, 0 of 60 after |
-| Pause menu in the top-left quarter | The pause menu is a held frame: anti-aliasing is inactive, DLSS is never called, and the render-size picture stays in the corner | When no upscaler wrote the frame and the ratio is below 1, the rectangle is stretched over the whole destination (DLL only) | `F4RHI_MENUSCALE=1` | The project's owner, from a picture |
+| Pause menu in the top-left quarter | The pause menu is a held frame: anti-aliasing is inactive, DLSS is never called, and the render-size picture stays in the corner | When no upscaler wrote the frame and the ratio is below 1, the rectangle is stretched over the whole destination (DLL only) | `F4RHI_MENUSCALE=1` | Seen in a picture from play |
 
 Notes:
 
@@ -1532,13 +1590,15 @@ Notes:
 
 ### 3.13 In-game Display options
 
-**State: in the play configuration** (`F4RHI_OPTIONS_INGAME=1`). Seen in the game's own menu on Steam 1.11.240 by a test
-that goes through it with a pretend controller (`pad` in the `F4RHI_CONSOLE` list). Document `options_menu.md`; code
-`rhi/options/`.
+**State: in the play configuration** (`F4RHI_OPTIONS_INGAME=1`, `F4RHI_OPTIONS_WINDOW`). Since version 1.3 nearly all rows stand in a window
+of our own on 1.10.163, which has been run in the game in one short session; the game's list keeps three there. On Steam 1.11.240 the window does
+not start (it enters functions of the 1.10.163 executable) and all rows stand in the game's list, as before; seen there by a test that
+goes through the menu with a pretend controller (`pad` in the `F4RHI_CONSOLE` list). Code `rhi/options/`.
 
 - **Asked for as:** most of the project's options and features as switches in the game's own options menu.
-- **The store:** the table of [2.3](#23-the-options-system-and-its-precedence), 54 rows, 40 of them in the menu. Among the *live* ones (applied
-  at once) are ray tracing quality, god-ray strength, fitting-shadow distance, fill-light level, caster range, first-person body shadow,
+- **The store:** the table of [2.3](#23-the-options-system-and-its-precedence), 65 rows. 46 of them stand in the window or the game's list (45 on Steam:
+  without the one for Fallout Classic's view), five (for Fallout Classic) in Settings > Gameplay on 1.10.163, the others in no menu. Among the *live*
+  ones (applied at once) are ray tracing quality, god-ray strength, fitting-shadow distance, fill-light level, caster range, first-person body shadow,
   Pip-Boy light, indoor light bounces, the colour rows, frame cap, water waves, the fog rows, grass distance, the three fields of view, and the four
   screen fixes. Those marked "(restart)" take effect at the next start. Changes are written to
   `f4rhi.ini` one second after the last change.
@@ -1567,7 +1627,7 @@ that goes through it with a pretend controller (`pad` in the `F4RHI_CONSOLE` lis
   gained: more sun rays (four cost 1.2 ms outdoors) and more steps for the sun's shafts. More than one
   lamp ray needs Ray Reconstruction; our own denoisers take one (`rt_lights.hlsl`, `trace`).
   More bounce rays needed a change to the white-spot fix, or they brought faint specks back ([3.10](#310-dlss-ray-reconstruction-hdr-reflex)).
-- **The rows in the game's menu:**
+- **The rows in the game's menu** (three with the window; all of them without it, `F4RHI_OPTIONS_WINDOW=0`):
   - `SendDisplayOptions` 0x140bc2040 builds the list for Settings > Display. After its own 17 rows it appends ours,
     asking `F4RHI_OptionsMenuRow` for each, with the same interface calls the Audio tab uses. Their order is
     `f4opt::MenuOrder` (`options.h`): most noticeable first, frame rate before looks (`options_menu.md` section 6).
@@ -1583,7 +1643,25 @@ that goes through it with a pretend controller (`pad` in the `F4RHI_CONSOLE` lis
 - **Not offered in menus** (still valid in the file and the environment): the first-person body shadow; the ReSTIR
   value of indirect light (the row is Off / On).
 - **Rejected:** a separate "Ray Tracing" tab would mean editing the game's menu file, which is game data and cannot
-  be distributed. An earlier own options window (`F4RHI_OPTIONS_MENU=1`, F10) exists and was never run in the game.
+  be distributed.
+- **The options window** (version 1.3, `F4RHI_OPTIONS_WINDOW`, on by default; `rhi/options/options_window.inl`,
+  `options_menu.md` section 7): 46 rows on six pages (Ray tracing, Reflections, Lamps, Air and water, Performance, Picture) on the
+  left of the picture. The chosen row is explained: what it does, what it costs, which other option it needs. The game's list keeps "DLSS
+  quality", "DLSS frame generation" and "Ray tracing options", which opens the window; F10 opens it in play.
+  - *Drawing:* painted with GDI into memory when something changed, the changed lines copied to a texture, the texture onto the finished
+    picture. No second window of Windows', no shader, no state of the game's.
+  - *Standing still:* opened from the pause menu it closes that menu the way the menu's own way out does, and holds the game's freeze flag
+    (`Main` +0x2a) until it is closed. Over the main menu nothing is closed or frozen.
+  - *Input:* the function that hands the game's input events to its receivers (0x141b2d300) is entered first. The game's receivers are told that
+    every held key is up, then nothing until the window is closed and the closing key is up.
+  - *The row that opens it:* the game's list has no button, so it is a choice of three that all read "Open", standing at the middle one. Turned
+    either way it opens the window and goes back to the middle: over the main menu the page behind the window is given its values anew, which
+    also brings DLSS quality and frame generation up to date there.
+  - *If it cannot start* (another executable, an unknown picture format), `f4rhi.log` says so and all rows stand in the game's list.
+  - *State:* run in the game in one short session: opened from the main menu and from the pause menu, the pause menu closed, one live option
+    changed, closed, play went on. Not confirmed yet: F10, the mouse, a controller, the picture under HDR. The row was a
+    checkbox then, and stayed ticked; its present form has been compiled, not run. Before that session the pages were drawn into picture files
+    and checked with made-up keys by `rhi/options/test/window_test.cpp`.
 - **Other exports:** `F4RHI_OptionCount`, `F4RHI_OptionFind`, `F4RHI_OptionInfo`, `F4RHI_OptionGet`,
   `F4RHI_OptionSet`, `F4RHI_OptionsFlush`.
 
@@ -1604,7 +1682,7 @@ Two kinds of test exist: offline programs, which need no game, and unattended la
 | GGX | `rhi/lighting/test/` | 1,065 checks: binding compatibility, parity, furnace, reciprocity | All pass (on a development build) |
 | Shaders | `devtools/shaders/verify.py`, `rhi/dxil_test` | Rebuilt shaders against originals; package loading | See 3.2 |
 | Recorded walk, counter | `rhi/camera/test/build.ps1` | 37 checks of 3.15; no graphics card, no window | (added 2026-12-26: all pass) |
-| Options | `rhi/options/test/run.ps1` (`menu_test.cpp` beside it is built by hand) | The store, the file, the exports of the built DLL, the 31 menu rows, every live option applied at once | Pass |
+| Options | `rhi/options/test/run.ps1` | The store, the file, the exports of the built DLL, the menu rows, every live option applied at once; since 1.3 the pages of the options window | Pass |
 
 The offline programs use the GPU; a timed game launch must not run beside them.
 
@@ -1664,8 +1742,9 @@ set, three environment variables are read once and each frame costs two tests of
   camera's place); average, median, slowest hundredth and longest frame go to the log.
 - **The counter** (`F4RHI_COUNTER=1`, or a caption of up to 63 characters): frames a second, frame time and its curve, drawn into the
   picture itself so that every recorder sees it. Drawn by the processor and copied, with no shader and no state of the game's touched. Its own
-  cost is in the log every 600 frames and is part of the frame times it shows. Not drawn under HDR output, whose picture is floating point: set
-  `F4RHI_HDR=0`, which also puts both films in the same range.
+  cost is in the log every 600 frames and is part of the frame times it shows. Under HDR output it is drawn too, at the brightness of the
+  interface. It is off by default (a start in Fallout Classic switches it on). Since 1.3
+  the row "Frame counter" on the options window's page "Performance" switches it, at once.
 - **Checked:** `rhi/camera/test/build.ps1`, 37 checks, all pass: whole sessions (record, F8, play, doors, another world) against a
   stand-in for the pieces of the game it touches, the queue's lock after a fault, a damaged route file, how far the smoothing strays,
   and the counter's pixels in three picture formats. In the game the walk has been played some dozens of times since (the figures of 1.2);
@@ -1678,7 +1757,7 @@ set, three environment variables are read once and each frame costs two tests of
 ### 4.1 The play configuration
 
 The configuration the game was played with at the end of development (2026-12-25, the final build "d") comes from
-two places. The values in `f4rhi.ini` are the ones the in-game Display rows control; a batch file sets the rest as
+two places. The values in `f4rhi.ini` are the ones the rows in the game control; a batch file sets the rest as
 environment variables and starts the executable. Environment wins over the file.
 
 For release this configuration became the module's built-in default (`docs\port\release_defaults.md`), so that a start
@@ -1689,7 +1768,7 @@ configuration below.
 
 Two things changed on the last day and are reflected below: reflections went from `lite` to off
 ([3.7](#37-reflections)), and `F4RHI_DLSS_RR_HEADROOM=1` was added ([3.10](#310-dlss-ray-reconstruction-hdr-reflex)).
-What 1.2 added is not in the table below but in 4.2 and in `release_defaults.md`, which lists what a start with nothing set gets today.
+What 1.2 and 1.3 added is not in the table below but in 4.2 and in `release_defaults.md`, which lists what a start with nothing set gets today.
 
 | Source | Values |
 |---|---|
@@ -1770,7 +1849,7 @@ are missing from it.
 | `F4RHI_RR_GIHALF` | 1 / 2 | 0 | — | — | Indirect light on a half grid under Ray Reconstruction |
 | `F4RHI_RR_GIRARE` | 0 / 1 | 1 | — | — | Rare bright samples of the indirect light are averaged apart under Ray Reconstruction (no flickering white spots in dark rooms) |
 | `F4RHI_RR_GIRARE_K`, `_HISTORY`, `_FILTER` | 1 up; 1 to 250; 0 to 7 | 4; 96; 6 | — | — | Tuning of it: what counts as rare, frames and filter steps averaged over |
-| `F4RHI_DLSS_HDR` | 1 | 0 | — | — | DLSS before post-processing |
+| `F4RHI_DLSS_HDR` | 0 / 1 | 0 | — | live | DLSS before post-processing ("Upscale before effects") |
 | `F4RHI_DLSS_HDR_FLAGS`, `_STRETCH`, `_KEEPJITTER` | bits, bits, 1 | 25, 15, 0 | — | — | Tuning of that path |
 | `F4RHI_MV` | bit mask 0..15 | 0 | — | — | Motion-vector corrections (1 wind, 2 distant objects, 4 clear, 8 fill) |
 | `F4RHI_HDR` | 0 / 1 / `hdr10` / `scrgb` / `force` / `forcescrgb` | off | 1 (ini) | restart | HDR output |
@@ -1898,7 +1977,12 @@ Defaults are given as full profile / lite profile where they differ.
 
 | Switch | Values | Built-in default | Play | Options | What it does |
 |---|---|---|---|---|---|
-| `F4RHI_RTREFLECT` | 0 / 1 / `lite` | 0 | 0 (ini; `lite` until the last day) | restart | Ray-traced reflections; shelved (3.7) |
+| `F4RHI_METAL` | 0 / 1 | 0 | — | restart | Metal told apart and drawn as metal (3.2, `materials.md`) |
+| `F4RHI_METAL_AMOUNT`, `_BODY`, `_F0`, `_GAIN`, `_VIEW` | numbers | 100, 35, 60, 5, 0 | — | live | How far metal is changed; a test view |
+| `F4RHI_RTREFLECT` | 0 / 1 / `lite` / `metal` | 0 | 0 (ini; `lite` until the last day) | restart | Ray-traced reflections (3.7) |
+| `F4RHI_RTREFLECT_RAYS` | 1 / 2 / 4 | 1 | — | live | Metal: a ray for every pixel, one in 2, one in 4 |
+| `F4RHI_RTREFLECT_LIMIT` | number | 0 (2 with `_RAYS=4`) | — | live | A ray at most so many times its brightest neighbour; 0: no limit |
+| `F4RHI_RTREFLECT_HIT` | 0 / 1 | 1 | — | live | Ray Reconstruction is told how far the rays went |
 | `F4RHI_RTREFLECT_STEADY`, `F4RHI_RTREFLECT_SOFTGATE` | 1; 1 | 0; 0 | — | — | One-ray samples limited and history kept while standing; gloss gate filtered over the surface (3.7) |
 | `F4RHI_RTREFLECT_RARE` | 0 / 1 | 1 | — | — | Rare bright reflection samples are averaged apart (no soft flickering dots in dark rooms); not with lite |
 | `F4RHI_RTREFLECT_RES` | 1 / 2 / 4 | 2 / 4; 1 with path tracing | — | — | One ray per N x N pixels |
@@ -1964,9 +2048,9 @@ Defaults are given as full profile / lite profile where they differ.
 | Switch | Values | Built-in default | Play | Options | What it does |
 |---|---|---|---|---|---|
 | `F4RHI_INI` | 0 | file used | — | — | 0: `f4rhi.ini` neither read nor written |
-| `F4RHI_OPTIONS_INGAME` | 1 | 0 | 1 (launcher) | — | Rows appended to Settings > Display |
+| `F4RHI_OPTIONS_INGAME` | 1 | 0 | 1 (launcher) | — | Rows appended to Settings > Display; also needed for the options window |
 | `F4RHI_FOV_FIRST`, `_HANDS`, `_THIRD` | 70 to 130 | the game's | — | live | Field of view in degrees: the world in first person, hands and weapon, third person |
-| `F4RHI_OPTIONS_MENU` | 1 | 0 | — | — | F10 opens the project's own options window |
+| `F4RHI_OPTIONS_WINDOW` | 0, 1, 2 | 1 | — | — | The options window (F10, or the row "Ray tracing options"). 0: off, all rows in Settings > Display. 2: taken as ready without the game, for its test |
 
 #### Diagnostics and test-only
 
@@ -1995,7 +2079,7 @@ Defaults are given as full profile / lite profile where they differ.
 | `F4RHI_TESTMENU`, `F4RHI_TESTMENU_AFTER` | off, 10 s | Opens the pause menu without input |
 | `F4RHI_PATH`, `F4RHI_PATH_HOUR`, `F4RHI_PATH_WEATHER` | off, 12, 2b52a | `record` or `play`: a walk for comparison films ([3.15](#315-comparison-films-a-recorded-walk-and-a-frame-counter)); the hour and the weather it is filmed in |
 | `F4RHI_PATH_AUTO`, `F4RHI_PATH_SECONDS` | off | Tests of it: starts without a key after N seconds; ends a recording after N |
-| `F4RHI_COUNTER` | off | 1 or a caption: frames a second, frame time and curve in the picture |
+| `F4RHI_COUNTER` | off (a start in Fallout Classic: on; "Frame counter" on the window's Performance page) | 1 or a caption: frames a second, frame time and curve in the picture |
 | `F4RHI_PATH_KEYS` | off | While a walk is played: Space stops it, notes the second, a picture and 24 frames; Left and Right step half a second; Space goes on |
 | `F4RHI_PATH_UP` | off | `units[,second]`: the walk's camera that much higher, up to that second |
 | `F4RHI_BLINKLOG` | off | Objects that leave the ray tracing scene and come back, with the reason, to `f4rhi_blink.csv` |
@@ -2006,13 +2090,16 @@ Defaults are given as full profile / lite profile where they differ.
 
 ## 5. Known issues and open work
 
-### 5.1 Unfinished in 1.2
+### 5.1 Unfinished in 1.3
 
 | Item | State |
 |---|---|
-| **Other makers' cards** | FSR and XeSS are built in and were tried on an NVIDIA card. No run on an AMD or Intel card is known ([3.10](#310-dlss-ray-reconstruction-hdr-reflex)) |
-| **Reflections** | Shelved: off by default, still offered in the Display menu. Lite leaves a static speck pattern on chipped-paint dark metal; two switches that remove the blinking are in the code, off; three ideas untried ([3.7](#37-reflections)) |
-| **Pip-Boy light with shadows / flashlight mode** | Shadows is the default; the Display menu also offers "Game's own" and "Flashlight". Good with the power-armour headlamp; the real Pip-Boy light has not been tested, and with a stand-in for it the first-person hand was white ([3.6](#36-lamp-shadows-fill-lights-and-other-local-lights)) |
+| **Other makers' cards** | FSR and XeSS are built in; we tried them on an NVIDIA card. One AMD card is known to run it (Radeon RX 7800 XT, Linux, FSR 4). No report of AMD under Windows or of an Intel card ([3.10](#310-dlss-ray-reconstruction-hdr-reflex)) |
+| **The options window** | On by default, run in the game in one short session; F10, mouse, controller and HDR not confirmed yet ([3.13](#313-in-game-display-options)). `F4RHI_OPTIONS_WINDOW=0` brings the list of rows back |
+| **Reflections on metal** | Off by default. With fewer rays than one for every pixel fine dark grain shows on bright metal; without Ray Reconstruction the pass falls back to a coarse form that speckles. The offline tests of the ray passes have not been run since the pass got its present form ([3.7](#37-reflections)) |
+| **Which materials are metal** | Worked out from the material files, with a short list of corrections. Mistakes are possible; materials brought by mods have not been checked ([3.2](#metal-told-apart-from-paint-rust-and-wood-f4rhi_metal)) |
+| **The older reflection profiles** | Off by default, still choices of the row "Reflections". Lite leaves a static speck pattern on chipped-paint dark metal; the full profile was never run in the game ([3.7](#37-reflections)) |
+| **Pip-Boy light with shadows / flashlight mode** | Shadows is the default; the row also offers "Game's own" and "Flashlight". Good with the power-armour headlamp; the real Pip-Boy light has not been tested, and with a stand-in for it the first-person hand was white ([3.6](#36-lamp-shadows-fill-lights-and-other-local-lights)) |
 | **Start from the game's own launcher** | `Fallout4.exe` started with nothing set and no `f4rhi.ini` comes up in the full play configuration (one unattended launch, 2026-12-25). A start through `Fallout4Launcher.exe` itself had not been made when this was written |
 
 ### 5.2 Known faults
@@ -2023,7 +2110,7 @@ Defaults are given as full profile / lite profile where they differ.
 | Rusty car wrecks are not reflective | Their bodies are not traced at any gate tried; a rule for vehicle bodies is needed (3.7). Reflections are off by default |
 | One cost check of the lamp test (`lights_test` at 3840 x 2160) fails | It belongs to `F4RHI_PIPBOYLIGHT_RAYS=2`, which is off: the option costs more than it saves in the test room (0.37 against 0.30 ms) |
 | Two lines of the offline reflection test (`refl_test`) fail | Far wall panel 950 of 1,290 pixels (it depends on the frame numbers the check gets: 1,195, a pass, since check 14 runs before it, on the same code); floor around a car roof 1,518 of 250,735. A fix made a third line fail in the lite run; reverted, waiting (3.7) |
-| Black shapes on the ground seen up close by the project's owner | Never reproduced in a test picture; the ground change of 3.7 removes one candidate; the owner's confirmation is open |
+| Black shapes on the ground seen up close while playing | Never reproduced in a test picture; the ground change of 3.7 removes one candidate; not confirmed |
 | Picture brighter under Ray Reconstruction than with the own denoiser | Cause open (3.10) |
 | Shadows of people who move outside the view move in steps of three frames | Their poses are kept current a third at a time ([3.4](#34-sun-shadows)); more often costs more |
 | Distant mist cards shimmer under Ray Reconstruction | Suspected cause only; a game-side change exists on a branch, uncompiled |
@@ -2045,15 +2132,14 @@ Defaults are given as full profile / lite profile where they differ.
 - **The first start through the game's own launcher** (5.1).
 - **`F4RHI_GAME_POSTLOAD`**, less time a frame for handing loaded files to the world at high frame rates: the job itself gets shorter, fewer long
   frames were not shown in ten walks. Off until somebody has looked for things that appear late.
-- **Decisions waiting on the project's owner:** emissive lights on or off; which GGX set; whether the ground shapes are gone.
+- **Open decisions:** emissive lights on or off; which GGX set; whether the ground shapes are gone.
 - **Built and never run in the game:** the full reflection profile, ReSTIR GI outside Ray Reconstruction, the
   radiance cache as a default, NRD, light through thin surfaces, DLSS before post-processing, the motion-vector
   corrections, the pipeline plan, the game-side loading switches, `F4RHI_SCENEFIX`.
 - **Needs a person at the controls:** `F4RHI_FRAMETIME` bits 1 to 6 (cloth, slow motion, movement, lock-picking,
   workshop rotation); frame generation's pictures; every menu.
 - **Not built:** hull and domain shaders in the DXIL package (tessellated pipelines stay on the originals); a
-  reactive mask for transparent surfaces; specular hit distance for Ray Reconstruction; the depth pre-pass as
-  packets; engine pass code on worker threads.
+  reactive mask for transparent surfaces; the depth pre-pass as packets; engine pass code on worker threads.
 - **Unaccounted:** video memory by pass, and why an interior is the peak (**P11**); the check boxes of
   `BASELINE_CHECKS.md` against its notes.
 - **Reflections and the dark-surface warble** (5.1, 5.2): the untried ideas of 3.7; a limiter for Ray

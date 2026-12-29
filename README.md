@@ -24,6 +24,13 @@ Keep the installer. To uninstall, close the game, run the same file and choose *
 
 ### What changed
 
+**On this branch since 0.2.0, not in a release yet**
+
+- Merged [upstream 1.3](docs/release/RELEASE_NOTES_1.3.md). Frames took 0.5 to 1.0 ms less than in 0.2.0 in the four places measured. [Measurements](docs/steam111/testing.md#merge-of-upstream-13)
+- New rows in Settings > Display: **Metal surfaces** and **Reflections: Metal** (both off at first), **Upscale before effects**, **HDR output** and **Frame counter**.
+- Includes upstream’s fix for the Pip-Boy screen going black while the game’s own ambient occlusion is on.
+- Two parts of 1.3 do not run on Steam 1.11.240 and stay off: upstream’s separate options window (its settings are rows of the game’s Display settings here) and Fallout Classic.
+
 **0.2.0**
 
 - Added **Ray tracing quality** to Settings > Display, applied while the game runs. Standard is the picture and speed of 0.1.1. High and Ultra use more rays, which keeps interiors cleaner, most of all just after turning.
@@ -118,6 +125,6 @@ Close the game. Move **only this port’s** `X3DAudio1_7.dll` out of the game fo
 
 - [Steam loader and runtime hooks](rhi/steam111) · [Address table](rhi/f4_addrs.h) · [Shader tools](devtools/shaders) · [Renderer](rhi)
 - [Windows installer source and packaging notes](rhi/steam111/setup)
-- [theSchizz92/Fallout4-RT](https://github.com/theSchizz92/Fallout4-RT) provides the renderer and tools. The original [1.10.163 instructions](https://github.com/jakeypiez/Fallout4-RT/blob/f4rhi-1.2/README.md) are preserved on `f4rhi-1.2`.
+- [theSchizz92/Fallout4-RT](https://github.com/theSchizz92/Fallout4-RT) provides the renderer and tools. The original [1.10.163 instructions](https://github.com/jakeypiez/Fallout4-RT/blob/f4rhi-1.3/README.md) are preserved on `f4rhi-1.3`.
 - The upstream tree is based on [momusdigital/f4_decomp](https://github.com/momusdigital/f4_decomp). See [its original README](README_f4_decomp.md) and the [scope of the renderer’s MIT license](LICENSE-f4rhi.md).
 - [SafetyHook](https://github.com/cursey/safetyhook), [Zydis](https://github.com/zyantific/zydis) and NVIDIA SDKs retain their own licenses. This is an unofficial community project.

@@ -14,8 +14,9 @@ EXE = os.path.join(OUT, 'f4shadertest.exe')
 if '--exe' in sys.argv:
     EXE = os.path.abspath(sys.argv[sys.argv.index('--exe') + 1]); OUT = os.path.dirname(EXE)
 WORK = os.path.join(OUT, 'selftest')
-SDK = r'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64'
-FXC, DXC = os.path.join(SDK, 'fxc.exe'), os.path.join(SDK, 'dxc.exe')
+sys.path.insert(0, os.path.dirname(HERE))
+from sdk import sdk_tool  # noqa: E402
+FXC, DXC = sdk_tool('fxc.exe'), sdk_tool('dxc.exe')
 
 SHADERS = {
 'feeder.hlsl': '''

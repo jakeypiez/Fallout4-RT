@@ -7,7 +7,9 @@
 // constant rows, textures and samplers. kHdrEncode is the pass of our own at Present.
 //
 // Macros (HdrMacros): HDR_PEAK = display peak over paper white; HDR_SHOULDER = the output level up to which the game's
-// curve is kept; HDR_FADE = 1 for the variant with the fade row; HDR_SCENE = (paper white / interface white)^(1/2.2).
+// curve is kept; HDR_FADE = 1 for the variant with the fade row; HDR_SCENE = (paper white / interface white)^(1/2.2);
+// HDR_POSITIVE = 1: nothing below 0 is written. The contrast step takes dark pixels below it; the game's R11G11B10 target
+// has no sign and stores 0 there, a 16-bit float target (F4RHI_DLSS_HDR) would keep it for the blurs that follow.
 #pragma once
 #include <stdio.h>
 
@@ -31,6 +33,12 @@ Texture2D<float4> tScene : register(t0); Texture2D<float4> tBloom : register(t1)
 SamplerState sBloom : register(s0); SamplerState sScene : register(s1); SamplerState sAdapt : register(s2); SamplerState sMask : register(s3);
 Texture2D<float4> tBloom : register(t0); Texture2D<float4> tScene : register(t1); Texture2D<float4> tAdapt : register(t2); Texture2D<float4> tMask : register(t3);
 #define HDR_BLOOM_UV (uv * P[4].zw)
+#endif
+
+#if HDR_POSITIVE
+float4 Shown(float4 v) { return float4(max(v.xyz, 0.0), v.w); }
+#else
+float4 Shown(float4 v) { return v; }
 #endif
 
 // the game's curve: F(2c) / F(11.2) with F(x) = (x (0.15 x + 0.05) + 0.2 E) / (x (0.15 x + 0.5) + 0.06) - E / 0.3
@@ -63,7 +71,7 @@ float4 main(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_Target0
     float3 scene = tScene.Sample(sScene, uv).xyz;
     float mask = tMask.Sample(sMask, uv).w;
     float3 bloom = tBloom.Sample(sBloom, HDR_BLOOM_UV).xyz;
-    if (abs(mask * 255.0 - 4.0) < 0.25) return float4(scene, 1.0);   // pixels the game leaves as they are
+    if (abs(mask * 255.0 - 4.0) < 0.25) return Shown(float4(scene, 1.0));   // pixels the game leaves as they are
     float adapted = tAdapt.Sample(sAdapt, uv).x;
     float exposure = P[1].z / (adapted + 0.001);
     exposure = exposure < P[1].y ? P[1].y : exposure;
@@ -91,11 +99,11 @@ float4 main(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_Target0
             float4 v = Grade(c > cs ? wide : tm, adapted);
             float3 game = saturate(Grade(tm, adapted).xyz);
             float3 match = game * (dot(max(v.xyz, 0.0), weights) / max(dot(game, weights), 1e-4));
-            return float4(lerp(v.xyz, match, keep), v.w);
+            return Shown(float4(lerp(v.xyz, match, keep), v.w));
         }
     }
 #endif
-    return Grade(tm, adapted);
+    return Shown(Grade(tm, adapted));
 }
 )f4hdr";
 
@@ -111,6 +119,9 @@ float4 main(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_Target0
     // brought to "largest channel = 1", graded there, and given its level back: the tables decide the hue of a
     // highlight as they do for the brightest colours of the 8-bit picture, and the level is not clipped.
     float3 lin = min(c.xyz, HDR_PEAK);
+#if HDR_POSITIVE
+    lin = max(lin, 0.0);
+#endif
     float level = max(max(lin.x, lin.y), max(lin.z, 1.0));
     float3 g = exp2(log2(lin / level) * 0.45454547);
     g = g * 0.9375 + 0.03125;
@@ -184,11 +195,11 @@ static const HdrGameShaderEntry kHdrGameShaders111[3] = {
 static unsigned long long HdrFnv(const void* p, size_t n) { unsigned long long h = 14695981039346656037ull; const unsigned char* b = static_cast<const unsigned char*>(p); for (size_t i = 0; i < n; ++i) { h ^= b[i]; h *= 1099511628211ull; } return h; }
 
 struct HdrMacroText { char peak[32], shoulder[32], scene[32]; };
-// Fills `m` (six entries and the terminator) for D3DCompile. extend: the highlight extension is compiled in.
+// Fills `m` (seven entries and the terminator) for D3DCompile. swapSceneBloom: the shaders of 1.11.240 (HDR_BLOOM_UV). extend: the highlight extension is compiled in.
 #ifdef D3D_COMPILE_STANDARD_FILE_INCLUDE
-inline void HdrMacros(D3D_SHADER_MACRO* m, HdrMacroText* t, double peakOverPaper, double shoulder, double sceneScale, bool fade, bool extend, bool swapSceneBloom = false)
+inline void HdrMacros(D3D_SHADER_MACRO* m, HdrMacroText* t, double peakOverPaper, double shoulder, double sceneScale, bool fade, bool extend, bool positive, bool swapSceneBloom = false)
 {
     snprintf(t->peak, sizeof t->peak, "%.9f", peakOverPaper); snprintf(t->shoulder, sizeof t->shoulder, "%.9f", shoulder); snprintf(t->scene, sizeof t->scene, "%.9f", sceneScale);
-    m[0] = { "HDR_PEAK", t->peak }; m[1] = { "HDR_SHOULDER", t->shoulder }; m[2] = { "HDR_SCENE", t->scene }; m[3] = { "HDR_FADE", fade ? "1" : "0" }; m[4] = { "HDR_EXTEND", extend ? "1" : "0" }; m[5] = { "HDR_SWAP_SCENE_BLOOM", swapSceneBloom ? "1" : "0" }; m[6] = { nullptr, nullptr };
+    m[0] = { "HDR_PEAK", t->peak }; m[1] = { "HDR_SHOULDER", t->shoulder }; m[2] = { "HDR_SCENE", t->scene }; m[3] = { "HDR_FADE", fade ? "1" : "0" }; m[4] = { "HDR_EXTEND", extend ? "1" : "0" }; m[5] = { "HDR_POSITIVE", positive ? "1" : "0" }; m[6] = { "HDR_SWAP_SCENE_BLOOM", swapSceneBloom ? "1" : "0" }; m[7] = { nullptr, nullptr };
 }
 #endif

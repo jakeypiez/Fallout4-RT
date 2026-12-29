@@ -8,7 +8,8 @@ $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.e
 $vs = & $vswhere -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1
 if (-not $vs) { throw 'Visual Studio C++ tools not found' }
 $out = Join-Path $here 'out'; New-Item -ItemType Directory -Force $out | Out-Null
-$dxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\dxc.exe" | Sort-Object FullName | Select-Object -Last 1
+. (Join-Path $here '..\..\..\devtools\find_sdk.ps1')
+$dxc = Find-SdkTool 'dxc.exe'
 if (-not $dxc) { throw 'dxc.exe not found in the Windows SDK' }
 function Compile-Shader([string]$file, [string]$profile, [string]$entry, [string]$name, [string]$header, [string[]]$defines) {
     $a = @('-nologo', '-T', $profile, '-E', $entry, '-O3', '-Vn', $name, '-Fh', (Join-Path $out $header))

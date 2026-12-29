@@ -52,7 +52,7 @@ void composite(uint3 id : SV_DispatchThreadID)
         c = h.emissive + h.albedo * ((p_a == 2 ? 0 : direct) + (p_a == 1 ? 0 : indirect));
     }
     c *= Visibility(g_cameraPos, d, 1, hit ? h.t - 0.5 : 1e6);   // glass between the eye and the surface
-    u_0[px] = float4(c, 1);
+    u_0[px] = float4(p_b ? c * asfloat(p_b) : c, 1);   // (p_b: rr_test.cpp's gLight)
     u_1[px] = float4(lit / 3, 1);   // what the game's diffuse light target (33) holds at the end of a frame: the light arriving, over 3
 }
 

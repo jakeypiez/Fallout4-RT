@@ -19,7 +19,8 @@ $build = $vars + ' && cl /nologo /std:c++17 /O2 /MT /EHsc /W3 /D_CRT_SECURE_NO_W
          '\dxil_test.exe" /link /DEBUG:NONE d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib'
 cmd /c $build
 if ($LASTEXITCODE) { throw "dxil test build failed ($LASTEXITCODE)" }
-$dxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\dxc.exe" | Sort-Object FullName | Select-Object -Last 1
+. (Join-Path $here '..\..\..\devtools\find_sdk.ps1')
+$dxc = Find-SdkTool 'dxc.exe'
 $vsSource = Join-Path $out 'fullscreen_vs.hlsl'
 [IO.File]::WriteAllText($vsSource, 'float4 main(uint id : SV_VertexID) : SV_Position { return float4(id == 1 ? 3.0 : -1.0, id == 2 ? -3.0 : 1.0, 0.5, 1.0); }')
 & $dxc.FullName -nologo -T vs_6_0 -E main -Fo (Join-Path $out 'fullscreen_vs.dxil') $vsSource

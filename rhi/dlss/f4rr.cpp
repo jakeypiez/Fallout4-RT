@@ -26,7 +26,7 @@ unsigned long long Rr::VramBytes() { return 0; }
 #include "rr_guides_cs.h"
 using Microsoft::WRL::ComPtr;
 enum { kSets = 32, kSrvs = 4, kUavs = 3, kSlots = kSrvs + kUavs, kCbSize = 256 };
-struct GuideCb { float clipToWorld[16], viewToWorld[16], cameraPos[3]; UINT flags; float size[2], invSize[2]; float headroom, pad0[3]; };
+struct GuideCb { float clipToWorld[16], viewToWorld[16], cameraPos[3]; UINT flags; float size[2], invSize[2]; float headroom, pad0[3], metal[4]; };
 static_assert(sizeof(GuideCb) <= kCbSize, "GuideCb");
 
 bool Rr::Init(ID3D12Device* device, NVSDK_NGX_Parameter* caps, LogFn log)
@@ -148,7 +148,7 @@ bool Rr::Guides(ID3D12GraphicsCommandList* list, const GuideSources& src, f4dlss
     static const DXGI_FORMAT kFormats[3] = { DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT };
     for (int i = 0; i < 3; ++i) if (!Texture(guide_[i], in.renderW, in.renderH, kFormats[i], "guide")) return false;
     const DXGI_FORMAT albedoView = ReadFormat(src.albedo->GetDesc().Format, src.albedoIsGamma);
-    GuideCb c = {}; memcpy(c.clipToWorld, src.clipToWorld, 64); memcpy(c.viewToWorld, src.viewToWorld, 64); memcpy(c.cameraPos, src.cameraPos, 12);
+    GuideCb c = {}; memcpy(c.clipToWorld, src.clipToWorld, 64); memcpy(c.viewToWorld, src.viewToWorld, 64); memcpy(c.cameraPos, src.cameraPos, 12); memcpy(c.metal, src.metal, 16);
     c.flags = (src.albedoIsGamma && !IsSrgb(albedoView) ? 1u : 0u) | (src.haveCamera ? 0u : 2u) | (src.water && src.haveCamera ? 16u : 0u);
     c.size[0] = (float)in.renderW; c.size[1] = (float)in.renderH; c.invSize[0] = 1.0f / c.size[0]; c.invSize[1] = 1.0f / c.size[1];
     ID3D12Resource* srv[kSrvs] = { src.albedo, src.normal, src.material, src.depth };

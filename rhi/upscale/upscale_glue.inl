@@ -53,7 +53,7 @@ static int UpNative(const F4RHI_DlssArgs* a, const D3D11_TEXTURE2D_DESC& out, UI
     const bool ran = run(); HRESULT hr;
     if (ran && FAILED(hr = g.device12->GetDeviceRemovedReason())) { Log("upscaler: Direct3D 12 device lost, 0x%08lx", hr); g_dlssRun.failed = true; return 0; }
     if (!ok || !ran) { if (failed++ < 5) Log("upscaler: %s", g_up.Why()); if (failed == 5) { Log("upscaler: given up; the game's own anti-aliasing from here on"); g_dlssRun.failed = true; } return 0; }
-    if (test != 2) g.context11->CopyResource(a->output, g_dlssRun.writable.Get());
+    if (test != 2 && g_dlssRun.writable) g.context11->CopyResource(a->output, g_dlssRun.writable.Get());   // (none: `target` is the output itself, DlssNative)
     spent += NowMs() - t0; if (++frames % 600 == 30) { Log("upscaler: %s: %.2f ms a frame on the CPU side (%ld frames, %ld failed), jitter %.3f %.3f", g_up.Name(), spent / (frames < 600 ? 30 : 600), frames, failed, a->jitterX, a->jitterY); spent = 0; }
     return 1;
 }

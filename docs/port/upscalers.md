@@ -1,8 +1,8 @@
 # AMD FSR and Intel XeSS beside NVIDIA DLSS (`F4RHI_UPSCALER`)
 
 The upscaler's place in the frame can be taken by any of three: NVIDIA's DLSS (the default), AMD's FSR or Intel's XeSS.
-Settings > Display > "Upscaler" chooses which; "Upscaler quality" (`F4RHI_DLSS`) names the mode for all of them. Both
-need a restart. Native mode (Direct3D 12) only.
+The setting "Upscaler" chooses which; "DLSS quality" (`F4RHI_DLSS`; called "Upscaler quality" with FSR or XeSS) names the mode for all
+of them. Both are on the page "Performance" of the options window and need a restart. Native mode (Direct3D 12) only.
 
 ## Which card runs what
 
@@ -79,7 +79,8 @@ with the project's own denoiser.
 
 ## Not covered
 
-- No AMD or Intel card has run this. FSR's machine-learning model has therefore never been seen here, only version 3.1.
+- We have no AMD or Intel card. FSR's machine-learning model has therefore never been seen here, only version 3.1. StarMrGamer runs it (FSR 4)
+  on a Radeon RX 7800 XT under Linux.
 - No reactive mask is given to FSR 3.1: smoke, fire and leaves in the wind can leave a short trail.
 - Frame generation and low latency (Anti-Lag 2, XeLL) of these makers are not built in; Reflex and DLSS frame
   generation remain NVIDIA's.

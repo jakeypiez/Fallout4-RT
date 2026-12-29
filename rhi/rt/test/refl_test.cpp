@@ -155,6 +155,7 @@ static Img ReadBack(ID3D12Resource* tex)
         for (int x = 0; x < im.w; ++x) { float* o = im.at(x, y);
             if (d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) { const unsigned short* s = (const unsigned short*)row + x * 4; for (int k = 0; k < 4; ++k) o[k] = FromHalf(s[k]); }
             else if (d.Format == DXGI_FORMAT_R8G8B8A8_UNORM) { const unsigned char* s = row + x * 4; for (int k = 0; k < 4; ++k) o[k] = s[k] / 255.0f; }
+            else if (d.Format == DXGI_FORMAT_R16_FLOAT) o[0] = FromHalf(((const unsigned short*)row)[x]);
             else if (d.Format == DXGI_FORMAT_R32_FLOAT) o[0] = ((const float*)row)[x]; } }
     rb->Unmap(0, nullptr); return im;
 }
@@ -686,8 +687,11 @@ int main(int argc, char** argv)
         gScale = 1; cam.Update(); Opt dark = base; dark.reuse = false; dark.cube = false; dark.sun = false; dark.dim = 0.001f;
         const bool glow = objects[I_GLOW].on; objects[I_GLOW].on = false; objects[I_LAMP].on = true; const UINT lamps = lightsSet; lightsSet = 0;
         Img mat; Reference(cam, dark, 64, 0, &mat);
-        for (rtp::Reflections* R : { &reflFull, &refl }) {
-            const char* name = R == &reflFull ? "one ray a pixel" : "half resolution"; const bool was = R->settings.denoise; R->settings.denoise = false;
+        // ... and once as the game runs it under Ray Reconstruction (ReflectSettings::rawOut): the textures of the pass's own filter are not made, the hit distance goes out too
+        rtp::Reflections handed; handed.settings = reflFull.settings; handed.settings.denoise = false; handed.settings.rawOut = true; handed.settings.limit = 0;   // (as rt_reflect_game.inl sets it for a ray a pixel)
+        if (!handed.Init(dev.Get(), W, H, 16)) { Expect(false, "Reflections::Init with rawOut: %s", handed.Error()); return; }
+        for (rtp::Reflections* R : { &reflFull, &refl, &handed }) {
+            const UINT at = frameIndex; const char* name = R == &reflFull ? "one ray a pixel" : R == &handed ? "one ray a pixel, handed over (rawOut)" : "half resolution"; const bool was = R->settings.denoise; R->settings.denoise = false;
             const Mask floor = [&](int x, int y) { return InstOf(mat, x, y) == I_GLOSSY; };
             R->settings.rare = false; Fresh(*R); Img raw = MeanResult(*R, cam, dark, 0, 256, true), raw1 = ReadBack(R->Result());
             R->settings.rare = true;  Fresh(*R); Img early = Settle(*R, cam, dark, 4, true); Img even = MeanResult(*R, cam, dark, 160, 128, true), even1 = ReadBack(R->Result());
@@ -700,6 +704,9 @@ int main(int argc, char** argv)
             Expect(s.n > 20000 && off < 0.03, "%s: the light is the same: mean %.5f %.5f %.5f with it taken apart, %.5f %.5f %.5f raw (largest difference of a colour %.2f %%)", name, s.mean[0], s.mean[1], s.mean[2], s.refMean[0], s.refMean[1], s.refMean[2], 100 * off);
             Expect(dots[0] > 200 && dots[1] <= dots[0] / 200 && dots[2] <= dots[0] / 200, "    pixels over ten times their surroundings in one frame, of %ld: %ld raw, %ld with it, %ld four frames after a cut", n, dots[0], dots[1], dots[2]);
             Expect(err1 < 0.6 * err0, "    one frame against its surroundings' mean over 128 frames: %.3f of it, raw %.3f (what is left is the ordinary noise of one ray, which is the model's to take out)", err1 / sum1, err0 / sum1);
+            if (R == &handed) {
+                const Img hit = ReadBack(R->HitDistance()); long with = 0, bad = 0, all = 0; for (int y = 0; y < (int)RH(); ++y) for (int x = 0; x < (int)RW(); ++x) { if (!floor(x, y)) continue; const float t = hit.at(x, y)[0]; ++all; with += t > 0; bad += !(t >= 0 && t <= 65504); }
+                Expect(with > 0.98 * all && !bad, "    the hit distance: %ld of %ld floor pixels have one, %ld not a distance", with, all, bad); R->settings.rare = false; Fresh(*R); frameIndex = at; continue; }   // (the frame numbers the checks behind this one get: as without it)
             SavePng(out + (R == &reflFull ? "rare_raw.png" : "rare_raw_half.png"), raw1, RW(), RH(), 4); SavePng(out + (R == &reflFull ? "rare_on.png" : "rare_on_half.png"), even1, RW(), RH(), 4);
             // the pass's own denoiser behind it (no Ray Reconstruction): there a rare sample is a dot over several pixels for as long as the history, so: over twice the surroundings
             R->settings.denoise = true; long two[2] = {}, m2 = 0; Img own[2], mean[2];

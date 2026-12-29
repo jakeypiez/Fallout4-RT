@@ -20,8 +20,9 @@ cbuffer GuideCb : register(b0)
     row_major float4x4 g_viewToWorld;   // rotation: view space of target 27 -> scene space
     float3 g_cameraPos; uint g_flags;
     float2 g_size; float2 g_invSize;
-    float g_headroom; float3 g_pad0;   // GUIDE_TO_LINEAR / _TO_DISPLAY: the signal level (1 = paper white) that still passes; 0 or 1: the old pair (F4RHI_DLSS_RR_HEADROOM). g_pad0: x knee, y knee given (F4RHI_DLSS_RR_KNEE), z firefly limit k (F4RHI_DLSS_RR_FIREFLY)
+    float g_headroom; float3 g_pad0; float4 g_metal;   // GUIDE_TO_LINEAR / _TO_DISPLAY: the signal level (1 = paper white) that still passes; 0 or 1: the old pair (F4RHI_DLSS_RR_HEADROOM). g_pad0: x knee, y knee given (F4RHI_DLSS_RR_KNEE), z firefly limit k (F4RHI_DLSS_RR_FIREFLY)
 };
+#include "../lighting/metal.hlsli"   // g_metal: its knobs (F4RHI_METAL)
 #define GUIDE_ALBEDO_GAMMA 1u   // t0 is read through a plain UNORM view: pow 2.2 here
 #define GUIDE_WATER       16u   // material ids 2 and 3 (water, water with ripples; DeferredComposite writes them): the G-buffer holds the bed, so the surface is described here instead: level, roughness 0.15, F0 0.02
 #define GUIDE_NO_CAMERA    2u   // no matrices this frame: normals stay in view space, n.v is taken against the view axis
@@ -119,7 +120,7 @@ void main(uint3 id : SV_DispatchThreadID)
     }
     if (t_depth.Load(int3(px, 0)) >= 0.99999) { u_diffuse[px] = float4(0.5, 0.5, 0.5, 1); u_specular[px] = float4(0, 0, 0, 1); u_normal[px] = 0; return; }
 
-    float3 albedo = t_albedo.Load(int3(px, 0)).rgb;
+    const float4 stored = t_albedo.Load(int3(px, 0)); float3 albedo = stored.rgb;
     if (g_flags & GUIDE_ALBEDO_GAMMA) albedo = pow(albedo, 2.2);
 
     const float material = t_material.Load(int3(px, 0)).w * 255; const bool water = (g_flags & GUIDE_WATER) && abs(material - 2.5) < 0.75;
@@ -140,7 +141,10 @@ void main(uint3 id : SV_DispatchThreadID)
     float f0 = 0.2 * strength;
     if (water) { alpha = 0.03; f0 = 0.02; }
 
-    u_diffuse[px] = float4(albedo, 1);
-    u_specular[px] = float4(saturate(EnvBRDFApprox2(f0, alpha, nov)), 1);
+    // bare metal: as the composite draws it (df_composite.hlsl), little of its own colour and a strong reflection in that colour
+    const MetalPixel metal = MetalOf(float4(albedo, stored.a), strength, g_metal);
+    const float3 mirrored = lerp(f0.xxx, max(metal.f0, f0) * metal.tint, metal.amount);
+    u_diffuse[px] = float4(albedo * MetalKept(metal, g_metal), 1);
+    u_specular[px] = float4(saturate(EnvBRDFApprox2(mirrored, alpha, nov)), 1);
     u_normal[px] = float4(n, sqrt(alpha));
 }

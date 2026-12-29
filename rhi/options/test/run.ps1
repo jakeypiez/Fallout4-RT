@@ -1,7 +1,8 @@
 # Builds and runs the offline test of the settings store in a scratch folder (default: %TEMP%\f4rhi_options_test).
 # No GPU, no game, nothing written outside the scratch folder.
 # It also builds dll_test.cpp and runs it on a copy of the built f4rhi.dll (-Dll; skipped with a note when there is none):
-# the exports, every row of the game's menu, and that every live option is applied at once.
+# the exports, every row of the game's menu, and that every live option is applied at once; and window_test.cpp, the
+# options window driven by made-up keys and clicks, its pages drawn into pictures.
 param([string]$Out = (Join-Path $env:TEMP 'f4rhi_options_test'), [string]$Dll = '')
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -30,6 +31,9 @@ if (Test-Path $Dll) {
     cmd /c ('"' + $vs + '\VC\Auxiliary\Build\vcvars64.bat" >nul && cl /nologo /std:c++17 /O2 /MT /EHsc /W4 "' + $here + '\dll_test.cpp" /Fo"' + $two + '\\" /Fe"' + $two + '\dll_test.exe"')
     if ($LASTEXITCODE) { throw "build failed ($LASTEXITCODE)" }
     & (Join-Path $two 'dll_test.exe'); if ($LASTEXITCODE) { $failed++ }
+    cmd /c ('"' + $vs + '\VC\Auxiliary\Build\vcvars64.bat" >nul && cl /nologo /std:c++17 /O2 /MT /EHsc /W4 "' + $here + '\window_test.cpp" /Fo"' + $two + '\\" /Fe"' + $two + '\window_test.exe"')
+    if ($LASTEXITCODE) { throw "build failed ($LASTEXITCODE)" }
+    & (Join-Path $two 'window_test.exe'); if ($LASTEXITCODE) { $failed++ }
 } else { Write-Host "no f4rhi.dll at $Dll, so the exports and the menu rows were NOT tested" }
 Write-Host '--- f4rhi.ini as saved:'; Write-Host $text
 if ($failed) { throw "options test: $failed failure(s)" } else { Write-Host 'options test: all phases passed' }

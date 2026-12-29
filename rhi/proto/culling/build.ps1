@@ -9,7 +9,8 @@ if (-not $vs) { throw 'Visual Studio C++ tools not found' }
 $out = Join-Path $here 'out'; New-Item -ItemType Directory -Force $out | Out-Null
 
 $dxc = Get-ChildItem 'C:\F4Toolchain' -Recurse -Filter dxc.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1
-if (-not $dxc) { $dxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\dxc.exe" | Sort-Object FullName | Select-Object -Last 1 }
+. (Join-Path $here '..\..\..\devtools\find_sdk.ps1')
+if (-not $dxc) { $dxc = Find-SdkTool 'dxc.exe' }
 if (-not $dxc) { throw 'dxc.exe not found' }
 function Compile-Shader([string]$file, [string]$profile, [string]$entry, [string]$name, [string[]]$defines) {
     $a = @('-nologo', '-T', $profile, '-E', $entry, '-O3', '-Vn', $name, '-Fh', (Join-Path $out ($name + '.h')))

@@ -122,7 +122,7 @@ static Declared ReadDeclared(const Bytes& blob)
     }
     return d;
 }
-static std::string Compatible(const Declared& original, const Declared& mine)
+static std::string Compatible(const Declared& original, const Declared& mine, bool composite = false)
 {
     std::string why;
     auto sig = [&](const std::vector<SigElement>& a, const std::vector<SigElement>& b, const char* which) {
@@ -133,9 +133,9 @@ static std::string Compatible(const Declared& original, const Declared& mine)
                 why += std::string(which) + " signature: element " + std::to_string(i) + " (" + a[i].name + " / " + b[i].name + ") differs; ";
     };
     sig(original.in, mine.in, "input"); sig(original.out, mine.out, "output");
-    for (auto& c : mine.cb) { auto f = original.cb.find(c.first); if (f == original.cb.end() && c.first == 11 && c.second == 1) continue;   /* b11: the module's own row (N11_SetTuning); no pixel shader of the game's declares it, unbound it reads 0 */ if (f == original.cb.end()) why += "cb" + std::to_string(c.first) + " not in the original; "; else if (c.second > f->second) why += "cb" + std::to_string(c.first) + " larger than the original's; "; }
-    for (auto& s : mine.sampler) { auto f = original.sampler.find(s.first); if (f == original.sampler.end()) why += "s" + std::to_string(s.first) + " not in the original; "; else if (f->second != s.second) why += "s" + std::to_string(s.first) + " mode differs; "; }
-    for (auto& s : mine.srv) { auto f = original.srv.find(s.first); if (f == original.srv.end()) why += "t" + std::to_string(s.first) + " not in the original; "; else if (f->second != s.second) why += "t" + std::to_string(s.first) + " kind differs; "; }
+    for (auto& c : mine.cb) { auto f = original.cb.find(c.first); if (f == original.cb.end() && (c.first == 11 && c.second <= 4 || composite && c.first == 12)) continue;   /* b11: the module's own row (N11_SetTuning); no pixel shader of the game's declares it, unbound it reads 0 */ if (f == original.cb.end()) why += "cb" + std::to_string(c.first) + " not in the original; "; else if (c.second > f->second) why += "cb" + std::to_string(c.first) + " larger than the original's; "; }
+    for (auto& s : mine.sampler) { auto f = original.sampler.find(s.first); if (f == original.sampler.end() && composite && (s.first <= 3 || s.first == 7)) continue; if (f == original.sampler.end()) why += "s" + std::to_string(s.first) + " not in the original; "; else if (f->second != s.second) why += "s" + std::to_string(s.first) + " mode differs; "; }
+    for (auto& s : mine.srv) { auto f = original.srv.find(s.first); if (f == original.srv.end() && composite && (s.first <= 3 || s.first == 7)) continue;   /* BSDFCompositeShader::SetupTechnique (0x1428766f0) binds these for every technique */ if (f == original.srv.end()) why += "t" + std::to_string(s.first) + " not in the original; "; else if (f->second != s.second) why += "t" + std::to_string(s.first) + " kind differs; "; }
     for (auto& s : mine.uav) { auto f = original.uav.find(s.first); if (f == original.uav.end()) why += "u" + std::to_string(s.first) + " not in the original; "; else if (f->second != s.second) why += "u" + std::to_string(s.first) + " kind differs; "; }
     if (memcmp(original.threads, mine.threads, sizeof mine.threads)) why += "thread group differs; ";
     return why;

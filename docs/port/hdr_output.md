@@ -3,6 +3,9 @@
 Branch `w3-hdrout`. Check **HO1** in `BASELINE_CHECKS.md`. State: built, checked offline (section 7), **not run in the
 game**. Native mode only (`F4RHI_MODE=native`). No change to the executable.
 
+**Switching it off:** the row "HDR output" on the page Picture of the options window (from the next start; since 28 December
+2026), or `F4RHI_HDR=0` in `f4rhi.ini` beside the DLL, or HDR off in Windows. Windows' own setting is never changed.
+
 With `F4RHI_HDR` unset nothing in the DLL or the layer behaves differently: the swap chain, the back buffer, the
 shaders the game creates and Present are as before (the layer suite passes 112 of 112, section 7.3).
 
@@ -255,7 +258,9 @@ Log lines to look for: `HDR output: the display ... reports ...`, `HDR output: o
 4. The tone-map constant E at run time is whatever the image space gives (0.02 in what was read); the join is
    computed in the shader from the constants, so any value works, but only three sets were checked.
 5. FXAA, bokeh and any shader between effect 15 and the back buffer were not read for clamps.
-6. TAA, and DLSS with `F4RHI_DLSS_HDR=0`: see 3.7. Recommended configuration: `F4RHI_DLSS_HDR=1`.
+6. TAA, and DLSS with `F4RHI_DLSS_HDR=0`: see 3.7. Recommended configuration: `F4RHI_DLSS_HDR=1`. In that order the three
+   replaced shaders also end in `max(0, x)`, because the 16-bit targets behind the upscaler no longer cut values below 0
+   (`docs/port/dlss_hdr.md`, section 11).
 7. The game's own screenshot key and save thumbnails are expected to be black with HDR on.
 8. Frame generation with HDR: never run.
 9. Windows' Auto HDR must be off for the game (it only acts on SDR swap chains, so it should not engage; noted).

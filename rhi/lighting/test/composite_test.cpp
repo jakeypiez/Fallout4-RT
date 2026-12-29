@@ -34,7 +34,7 @@ struct Inputs
     std::vector<float> tex[16];          // rgba per slot, kW x kH
     Tex t[16];
     ComPtr<ID3D11ShaderResourceView> cubes;
-    float cb0[3 * 4] = {}, cb2[3 * 4] = {}, cb12[47 * 4] = {};
+    float cb0[3 * 4] = {}, cb2[3 * 4] = {}, cb11[4 * 4] = {}, cb12[47 * 4] = {};
     Camera world, firstPerson;
     void Init()
     {
@@ -81,9 +81,9 @@ static bool RunComposite(const Bytes& code, Inputs& in, std::vector<float>& out)
     if (FAILED(g_device->CreatePixelShader(code.data(), code.size(), nullptr, &ps))) { Say("CreatePixelShader failed"); return false; }
     Tex target = MakeTex(kW, kH, nullptr, true);
     const float clear[4] = { -1, -1, -1, -1 }; g_context->ClearRenderTargetView(target.rtv.Get(), clear);
-    ComPtr<ID3D11Buffer> b0 = MakeCb(in.cb0, sizeof in.cb0), b2 = MakeCb(in.cb2, sizeof in.cb2), b12 = MakeCb(in.cb12, sizeof in.cb12);
+    ComPtr<ID3D11Buffer> b0 = MakeCb(in.cb0, sizeof in.cb0), b2 = MakeCb(in.cb2, sizeof in.cb2), b11 = MakeCb(in.cb11, sizeof in.cb11), b12 = MakeCb(in.cb12, sizeof in.cb12);
     ID3D11Buffer* p0[1] = { b0.Get() }; ID3D11Buffer* p2[1] = { b2.Get() }; ID3D11Buffer* p12[1] = { b12.Get() };
-    g_context->PSSetConstantBuffers(0, 1, p0); g_context->PSSetConstantBuffers(2, 1, p2); g_context->PSSetConstantBuffers(12, 1, p12);
+    g_context->PSSetConstantBuffers(0, 1, p0); g_context->PSSetConstantBuffers(2, 1, p2); g_context->PSSetConstantBuffers(12, 1, p12); ID3D11Buffer* p11[1] = { b11.Get() }; g_context->PSSetConstantBuffers(11, 1, p11);
     ID3D11ShaderResourceView* srvs[16]; ID3D11SamplerState* samplers[16];
     for (int i = 0; i < 16; ++i) { srvs[i] = in.t[i].srv.Get(); samplers[i] = g_point.Get(); }
     srvs[8] = in.cubes.Get(); samplers[8] = g_linear.Get();
@@ -186,7 +186,7 @@ static void TestCompatibility()
         for (int model = 1; model >= 0; --model)
         {
             Bytes code; if (!BuildComposite(v, model, code)) { Check(false, "%s: DF_MODEL=%d does not compile", v.name.c_str(), model); continue; }
-            Declared mine = ReadDeclared(code); std::string why = Compatible(original, mine);
+            Declared mine = ReadDeclared(code); std::string why = Compatible(original, mine, model == 1);
             Check(original.ok && mine.ok && why.empty(), "%s (%zu id%s) %s: %s%s", v.name.c_str(), v.ids.size(), v.ids.size() > 1 ? "s" : "", model ? "GGX   " : "parity",
                   why.empty() ? Describe(mine).c_str() : why.c_str(), why.empty() ? "" : (" | original: " + Describe(original)).c_str());
         }
@@ -213,6 +213,31 @@ static void TestParity()
         }
     }
     Say("parity total: %zu values compared, %zu over 1 %%, worst relative difference %.2e", total, totalOver, worstAll);
+}
+
+// Metal (metal.hlsli). Unmarked pixels: the same picture as the shader of an older source gives (argv[4]: its folder), whatever the knobs. Marked ones: with the change switched off
+// the same as unmarked without light from behind; switched on, what is grey, dark and shiny is metal and what is rusty, painted, pale or dull is not.
+static void TestMetal(const char* older)
+{
+    Say("\n== 4. metal ==");
+    for (auto& v : g_variants)
+    {
+        std::mt19937 rng(77); Inputs in; RandomInputs(in, rng, 0); Bytes now, was; if (!BuildComposite(v, 1, now)) { Check(false, "%s: does not compile", v.name.c_str()); continue; }
+        for (size_t p = 0; p < (size_t)kW * kH; ++p) { float& a = in.tex[0][p * 4 + 3]; if (a > 0.87f && a < 0.93f) a = 0.5f; } in.Upload();
+        std::vector<float> a, b, c; RunComposite(now, in, a); in.cb11[4] = 1; in.cb11[5] = 0.35f; in.cb11[6] = 0.6f; in.cb11[7] = 5; RunComposite(now, in, b); Difference d; Compare(a, b, d); Check(a == b, "%-12s no marks: the knobs change nothing", v.name.c_str());
+        if (older && v.defines.find("DC_PLAIN") == std::string::npos) { if (!Compile(std::string(older) + "\\" + v.source, v.defines + ";DF_MODEL=1", "ps_5_0", was)) { Check(false, "%s: the older source does not compile", v.name.c_str()); continue; } RunComposite(was, in, c); Difference e; Compare(c, b, e); Check(e.over1 == 0 && e.nanMismatch == 0 && e.worst < 1e-3, "%-12s as the older source draws it (worst %.1e)", v.name.c_str(), e.worst); }
+        else if (older) { RunComposite(v.original, in, c); Difference e; Compare(c, b, e); Check(e.over1 == 0 && e.nanMismatch == 0, "%-12s as the game draws it (worst %.1e)", v.name.c_str(), e.worst); }
+        for (size_t p = 0; p < (size_t)kW * kH; ++p) in.tex[0][p * 4 + 3] = (232 + p % 4) / 255.0f; in.Upload(); std::vector<float> on; RunComposite(now, in, on); size_t bad = 0, other = 0; for (size_t i = 0; i < on.size(); ++i) { if (!(on[i] == on[i]) || on[i] < 0) ++bad; if (i % 4 != 3 && fabsf(on[i] - b[i]) > 1e-3f) ++other; }
+        Check(!bad && (other > 0) == (v.defines.find("NO_ALBEDO") == std::string::npos), "%-12s marked: finite, never negative (%zu values changed)", v.name.c_str(), other);
+    }
+    const Variant* v = nullptr; for (auto& x : g_variants) if (x.name == "comp_8") v = &x; if (!v) { Check(false, "comp_8 is missing"); return; }
+    struct Case { const char* what; int mark; float r, g, b, strength; float least, most; };
+    static const Case cases[] = { { "dark steel", 226, .30f, .30f, .31f, .5f, .95f, 1 }, { "gun metal", 226, .12f, .12f, .13f, .4f, .95f, 1 }, { "dull grey", 226, .30f, .30f, .31f, .03f, 0, .01f }, { "rust", 226, .45f, .25f, .12f, .3f, 0, .05f }, { "red paint", 226, .50f, .12f, .10f, .5f, 0, .05f }, { "teal paint", 226, .36f, .49f, .50f, .5f, 0, .10f }, { "green paint", 226, .38f, .50f, .37f, .5f, 0, .15f }, { "blued steel", 226, .16f, .18f, .21f, .4f, .95f, 1 }, { "cold steel", 226, .36f, .38f, .40f, .5f, .95f, 1 },
+        { "white enamel", 226, .80f, .80f, .78f, .5f, 0, .01f }, { "copper", 230, .55f, .32f, .20f, .5f, .95f, 1 }, { "chrome", 234, .75f, .75f, .76f, .8f, .95f, 1 }, { "half shine told", 225, .30f, .30f, .31f, .2f, .95f, 1 }, { "worn", 226, .30f, .28f, .26f, .2f, .3f, .7f }, { "no mark", 200, .30f, .30f, .31f, .5f, 0, 0 } };
+    Bytes code; BuildComposite(*v, 1, code); Inputs in; in.Init(); const size_t n = sizeof cases / sizeof *cases; const float up[3] = { 0, 0, -1 };
+    for (size_t p = 0; p < (size_t)kW * kH; ++p) { const Case& c = cases[p % n]; const float rgb[3] = { c.r, c.g, c.b }; for (int k = 0; k < 3; ++k) { in.tex[0][p * 4 + k] = powf(rgb[k], 2.2f); in.tex[5][p * 4 + k] = 1 / 3.0f; } in.tex[0][p * 4 + 3] = c.mark / 255.0f; in.tex[3][p * 4] = 0.5f; in.tex[3][p * 4 + 1] = c.strength; in.tex[3][p * 4 + 3] = 1; in.SetNormal(p, up); in.SetDepth(p, 500, false); }
+    in.Upload(); in.cb11[4] = 1; in.cb11[5] = 0.35f; in.cb11[6] = 0.6f; in.cb11[7] = 100; std::vector<float> out, light; RunComposite(code, in, out); for (size_t p = 0; p < (size_t)kW * kH; ++p) for (int k = 0; k < 3; ++k) { in.tex[5][p * 4 + k] = 0; in.tex[6][p * 4 + k] = 1; } in.Upload(); RunComposite(code, in, light);
+    for (size_t i = 0; i < n; ++i) { const size_t p = (size_t)kW * (kH / 2) - kW * (kH / 2) % n + i + n * 4; const Case& c = cases[p % n]; const float kept = out[p * 4 + 1] / powf(c.g, 2.2f), m = (1 - kept) / 0.65f; Check(m >= c.least - 0.01f && m <= c.most + 0.01f, "%-16s metal %.2f (%.2f to %.2f): diffuse x %.2f, reflected light x %.2f %.2f %.2f", c.what, m, c.least, c.most, kept, light[p * 4], light[p * 4 + 1], light[p * 4 + 2]); }
 }
 
 // A scene whose composite output is the environment weight itself: nothing but the cube map term, cube colour 1,
@@ -298,6 +323,7 @@ int main(int argc, char** argv)
     TestCompatibility();
     TestParity();
     TestWeight();
+    TestMetal(argc > 4 ? argv[4] : nullptr);
     HRESULT removed = g_device->GetDeviceRemovedReason();
     Check(removed == S_OK, "device still present at the end (0x%08x)", (unsigned)removed);
     Say("\n%s: %d failure(s)", g_failures ? "FAILED" : "ALL PASSED", g_failures);

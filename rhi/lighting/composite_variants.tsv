@@ -1,4 +1,4 @@
-# Original composite shaders (family DFComposite) that carry the environment term: one build of df_composite.hlsl per line.
+# Original composite shaders (family DFComposite) that carry the environment term, and the plain ones that are drawn before them: one build of df_composite.hlsl per line.
 # Same columns as variants.tsv:
 # name	stage	family	ids of the originals (first one is used by the test; the others are byte-identical)	source	defines
 comp_20	ps	DFComposite	0x20,0x28,0x420,0x20020	df_composite.hlsl	
@@ -41,3 +41,7 @@ comp_10b60	ps	DFComposite	0x10b60	df_composite.hlsl	DC_FOG;DC_SSS;DC_AO;DC_SSR;D
 comp_70821	ps	DFComposite	0x70821,0x70825	df_composite.hlsl	DC_TEXCOORD;DC_SSR;DC_EXTRA
 comp_100068	ps	DFComposite	0x100068,0x120068	df_composite.hlsl	DC_FOG;DC_ALPHA_ONE
 comp_110068	ps	DFComposite	0x110068,0x130068	df_composite.hlsl	DC_FOG;DC_EXTRA;DC_ALPHA_ONE
+comp_8	ps	DFComposite	0x8,0x20008,0x200008	df_composite.hlsl	DC_PLAIN
+comp_10008	ps	DFComposite	0x10008,0x30008	df_composite.hlsl	DC_PLAIN;DC_EXTRA
+comp_88	ps	DFComposite	0x88,0x20088	df_composite.hlsl	DC_PLAIN;DC_WET
+comp_10088	ps	DFComposite	0x10088,0x30088	df_composite.hlsl	DC_PLAIN;DC_WET;DC_EXTRA

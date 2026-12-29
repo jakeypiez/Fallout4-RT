@@ -45,6 +45,9 @@
 //   F4RHI_RTREFLECT_MAXDIST  surfaces further from the camera than this many units are left to the game (default 0: no limit) [8192]
 //   F4RHI_RTREFLECT_RRRAW    under DLSS Ray Reconstruction: 1 the raw trace is handed over (default), 0 the pass's own
 //                            accumulation and filter stay on and Ray Reconstruction gets a settled term [0]
+//   F4RHI_RTREFLECT_RAYS     with F4RHI_RTREFLECT=metal under Ray Reconstruction, live (the menu's "Metal reflection rays"): 1 every pixel of metal
+//                            gets a ray (default); 2 one in 2, another each frame; 4 one in 4: a little faster, with fine dark grain on bright metal
+//   F4RHI_RTREFLECT_LIMIT    a ray is at most so many times as bright as the brightest traced pixel around it (default 2 with RAYS=4, else 0: no limit)
 //   F4RHI_RTREFLECT_GLOSS    gloss (target 30 x) below which a surface is left to the game (default 0.3, where the game's
 //                            own cube-map term starts; 0.7 traces only polished surfaces) [0.4]
 //   F4RHI_RTREFLECT_RES      2: one ray for 2 x 2 rendered pixels (default); 1: one a pixel; 4: one for 4 x 4 [4]
@@ -55,6 +58,7 @@
 //                            [with GGX lighting 0, and the weight is GGX's x min(the material's cube-map scale, 1), which is how the GGX
 //                            composite weighs the cube map the traced term stands beside; with the game's lighting 1]
 //   F4RHI_RTREFLECT_MODEL    0 / 1: weight for the game's lighting / for GGX (default: 1 when F4RHI_GGX is 1 or 2)
+//   F4RHI_RTREFLECT_SHOW     0: traced but not shown (live: "env F4RHI_RTREFLECT_SHOW=0" in the console list)
 //   F4RHI_RTREFLECT_CUBE     1: the game's cube-map term is left in as well (to tell the two apart)
 //   F4RHI_RTREFLECT_RAYLEN   ray length in game units (default 16384) [4096]
 //   F4RHI_RTREFLECT_HISTORY  most frames accumulated (default 24; up to 128)
@@ -69,10 +73,11 @@
 //                            4 hit distance; 5 history length; 6 the raw trace. All are ADDED to the picture's specular light.
 #include "rt_reflect.h"
 struct RtReflect {
-    bool read = false, failed = false, reuse = true, keepCube = false, colorFailed = false, denoiseAsked = true, lite = false, rrRaw = true, water = false; float jitterScale = 1; UINT ratio = 2, ratioMade = 0; bool ratioSet = false;   // ratioSet: F4RHI_RTREFLECT_RES decides, also with path tracing
+    bool read = false, failed = false, reuse = true, keepCube = false, colorFailed = false, denoiseAsked = true, lite = false, rrRaw = true, water = false, metal = false; float jitterScale = 1; UINT ratio = 2, rawRatio = 2; bool ratioSet = false, path = false;   // ratioSet: F4RHI_RTREFLECT_RES decides, also with path tracing; path: what was read is for path tracing
+    bool madeRaw = false; UINT madeRatio = 0; UINT64 hitAt = 0;   // what the pass was made for (Init); the frame + 1 its hit distances are of
     std::vector<float> waterTris; UINT waterNow = 0; UINT64 waterAt = 0; long waterFrames = 0, waterDrawn = 0; ComPtr<ID3D11PixelShader> psWater; ComPtr<ID3D11BlendState> mix;   // F4RHI_RTREFLECT_WATER
     rtp::Reflections pass; UINT width = 0, height = 0, inWidth = 0, inHeight = 0;
-    ComPtr<ID3D11Texture2D> mat11, env11, color11, out11; ComPtr<ID3D12Resource> mat12, env12, color12, out12;
+    ComPtr<ID3D11Texture2D> mat11, env11, color11, out11, alb11; ComPtr<ID3D12Resource> mat12, env12, color12, out12, alb12;
     ComPtr<ID3D11ShaderResourceView> outSrv; ComPtr<ID3D11PixelShader> psAdd, psFade; ComPtr<ID3D11BlendState> add, fade;
     DXGI_FORMAT matFormat = DXGI_FORMAT_UNKNOWN, envFormat = DXGI_FORMAT_UNKNOWN;
     UINT64 inputsAt = 0, outAt = 0, colorAt = 0, ranAt = 0;   // present index + 1 of the frame each was last made on
@@ -82,18 +87,25 @@ static RtReflect rfl;   // (named rr on branch w3-refl; rr is Ray Reconstruction
 
 static void ReflectRead()
 {
-    if (rfl.read) return; rfl.read = true;
-    rtp::ReflectSettings& s = rfl.pass.settings; char e[32];
+    // Path tracing switched on or off (the menu's "Ray tracing quality") reads all of it again: with it every glossy surface is traced, also where F4RHI_RTREFLECT=metal asks for metal alone.
+    const bool path = PathReflect(); if (rfl.read && rfl.path == path) return; rfl.read = true; rfl.path = path;
+    rtp::ReflectSettings& s = rfl.pass.settings; char e[32]; const bool rare = s.rare; s = rtp::ReflectSettings(); s.rare = rare; rfl.ratio = 2; rfl.ratioSet = false; rfl.rrRaw = true; rfl.madeRatio = 0;   // (madeRatio: the pass is made again)
     const bool lite = rfl.lite = EnvIs("F4RHI_RTREFLECT", "lite");   // the cheap profile: other defaults, nothing else
     const bool ggx = EnvIs("F4RHI_GGX", "1") || EnvIs("F4RHI_GGX", "2");
     if (lite) { s.glossMin = 0.4f; rfl.ratio = 4; s.rayLength = 4096.0f; s.maxDist = 8192.0f; s.missKeep = true; s.pick = true; s.wideMoments = true; s.ground = false; s.shadedKeep = 0.5f; rfl.rrRaw = false; if (ggx) { s.envGain = 0; s.envScaleWeight = true; } }
+    // Metal alone, whole surfaces (rt_reflect.hlsl REFL_METAL): the cheap profile's rays with the surfaces chosen by F4RHI_METAL's marks; metal floors as well (a pavement has no mark).
+    rfl.metal = s.metal = EnvIs("F4RHI_RTREFLECT", "metal") && !path;
+    if (rfl.metal) { s.glossMin = 0.1f; s.glossFade = 0.25f; rfl.ratio = 4; s.rayLength = 4096.0f; s.maxDist = 8192.0f; s.missKeep = true; s.pick = true; s.wideMoments = true; s.shadedKeep = 0.5f; s.history = 64; if (ggx) { s.envGain = 0; s.envScaleWeight = true; }
+        if (!EnvIs("F4RHI_METAL", "1")) Log("rt reflections: F4RHI_RTREFLECT=metal without F4RHI_METAL=1: no surface is marked, nothing will be traced"); }
+    rfl.rawRatio = rfl.metal ? 1 : rfl.ratio;   // under Ray Reconstruction: a ray for every pixel, no filter of our own. (One ray for 4 x 4 pixels, filtered, was handed over before: the model took
+                                                // what was left of the noise, soft spots four pixels wide, for detail of the surface and kept it: dots along every edge and groove, blinking.)
     const float glossDefault = s.glossMin, rayDefault = s.rayLength, gainDefault = s.envGain;
     if (GetEnvironmentVariableA("F4RHI_RTREFLECT_GLOSS", e, sizeof e)) s.glossMin = (float)atof(e); if (!(s.glossMin >= 0 && s.glossMin <= 1)) s.glossMin = glossDefault;
     if (EnvIs("F4RHI_RTREFLECT_RES", "1")) rfl.ratio = 1; else if (EnvIs("F4RHI_RTREFLECT_RES", "2")) rfl.ratio = 2; else if (EnvIs("F4RHI_RTREFLECT_RES", "4")) rfl.ratio = 4;
-    rfl.ratioSet = GetEnvironmentVariableA("F4RHI_RTREFLECT_RES", e, sizeof e) != 0;
+    if (GetEnvironmentVariableA("F4RHI_RTREFLECT_RES", e, sizeof e) && (e[0] == '1' || e[0] == '2' || e[0] == '4')) { rfl.rawRatio = rfl.ratio; rfl.ratioSet = true; }
     if (GetEnvironmentVariableA("F4RHI_RTREFLECT_MISSKEEP", e, sizeof e)) s.missKeep = e[0] == '1';
     if (GetEnvironmentVariableA("F4RHI_RTREFLECT_GROUND", e, sizeof e)) s.ground = e[0] != '0';
-    s.steady = EnvIs("F4RHI_RTREFLECT_STEADY", "1");   // default off: fewer soft dots and less boil on dark metal while standing (rt_reflect.hlsl REFL_STEADY)
+    s.steady = rfl.metal ? !EnvIs("F4RHI_RTREFLECT_STEADY", "0") : EnvIs("F4RHI_RTREFLECT_STEADY", "1");   // default off: fewer soft dots and less boil on dark metal while standing (rt_reflect.hlsl REFL_STEADY)
     s.softGate = EnvIs("F4RHI_RTREFLECT_SOFTGATE", "1");   // default off: a chipped gloss mask gets one smooth weight instead of flipping chip by chip (dark flecks in Mass Fusion's wall trim)
     if (GetEnvironmentVariableA("F4RHI_RTREFLECT_SHADED", e, sizeof e)) { const float k = (float)atof(e); if (k >= 0 && k <= 1) s.shadedKeep = k; }
     if (GetEnvironmentVariableA("F4RHI_RTREFLECT_MAXDIST", e, sizeof e)) { s.maxDist = (float)atof(e); if (!(s.maxDist >= 0 && s.maxDist <= 1e6f)) s.maxDist = 0; }
@@ -104,7 +116,7 @@ static void ReflectRead()
     s.weight = ggx ? 2u : 1u;
     if (GetEnvironmentVariableA("F4RHI_RTREFLECT_MODEL", e, sizeof e)) s.weight = e[0] == '1' ? 2u : 1u;
     if (GetEnvironmentVariableA("F4RHI_RTREFLECT_RAYLEN", e, sizeof e)) s.rayLength = (float)atof(e); if (!(s.rayLength >= 16 && s.rayLength <= 1e6f)) s.rayLength = rayDefault;
-    if (GetEnvironmentVariableA("F4RHI_RTREFLECT_HISTORY", e, sizeof e)) s.history = (UINT)atoi(e); if (s.history < 1 || s.history > 128) s.history = 24;
+    if (GetEnvironmentVariableA("F4RHI_RTREFLECT_HISTORY", e, sizeof e)) s.history = (UINT)atoi(e); if (s.history < 1 || s.history > 128) s.history = rfl.metal ? 64 : 24;
     if (GetEnvironmentVariableA("F4RHI_RTREFLECT_JITTER", e, sizeof e)) rfl.jitterScale = (float)atof(e); if (!(rfl.jitterScale >= -1 && rfl.jitterScale <= 1)) rfl.jitterScale = 1;
     if (GetEnvironmentVariableA("F4RHI_RTREFLECT_DEBUG", e, sizeof e)) s.debug = (UINT)atoi(e); if (s.debug > 6) s.debug = 0;
     if (s.steady || s.softGate || s.history != 24) Log("rt reflections: F4RHI_RTREFLECT_STEADY=%d (hit limit before the filter, history kept while standing and across lobe-width changes), F4RHI_RTREFLECT_SOFTGATE=%d (gloss gate filtered over the surface), history %u frames", (int)s.steady, (int)s.softGate, s.history);
@@ -144,10 +156,12 @@ static void ReflectCopy11(ID3D11Texture2D* dst, ID3D11Texture2D* src)
 static bool ReflectInputs11(const game::RendererData* rd, const UINT* rtIds)
 {
     ReflectRead();
-    if (rfl.failed) return false;
+    if (rfl.failed || EnvIs("F4RHI_RTREFLECT_SHOW", "0")) return false;   // (SHOW=0, read every frame: neither traced nor shown, so that one launch can show and time the same view with and without: tests)
     const UINT m = rtIds[30], e = rtIds[29];
     ID3D11Texture2D* mat = m < 101 ? rd->renderTargets[m].texture : nullptr; ID3D11Texture2D* env = e < 101 ? rd->renderTargets[e].texture : nullptr;
     if (!mat || !env) return false;
+    ID3D11Texture2D* alb = rfl.metal && rtIds[26] < 101 ? rd->renderTargets[rtIds[26]].texture : nullptr;
+    if (rfl.metal && (!alb || !ReflectShared(alb, rfl.alb11, rfl.alb12, "albedo (26)"))) { static int said = 0; if (said++ < 3) Log("rt reflections: no shared copy of the albedo target; not run"); return false; }
     if (!ReflectShared(mat, rfl.mat11, rfl.mat12, "material (30)") || !ReflectShared(env, rfl.env11, rfl.env12, "cube-map (29)")) {
         static int said = 0; if (said++ < 3) Log("rt reflections: no shared copy of the material or cube-map target; not run"); return false; }
     if (!rfl.psAdd) {
@@ -184,7 +198,7 @@ static bool ReflectInputs11(const game::RendererData* rd, const UINT* rtIds)
         if (FAILED(hr = ShareAs(s, rfl.out11, rfl.out12)) || FAILED(hr = g.device11->CreateShaderResourceView(rfl.out11.Get(), nullptr, &rfl.outSrv))) { Log("rt reflections: shared result texture -> 0x%08lx; off", hr); rfl.failed = true; return false; }
         rfl.inWidth = dv.width; rfl.inHeight = dv.height;
     }
-    ReflectCopy11(rfl.mat11.Get(), mat); ReflectCopy11(rfl.env11.Get(), env);
+    ReflectCopy11(rfl.mat11.Get(), mat); ReflectCopy11(rfl.env11.Get(), env); if (alb) ReflectCopy11(rfl.alb11.Get(), alb);
     rfl.inputsAt = g_presentIndex + 1;
     return true;
 }
@@ -192,13 +206,25 @@ static bool ReflectInputs11(const game::RendererData* rd, const UINT* rtIds)
 // Direct3D 12, on the passes' list after their own work: the trace, its filter, and the copy the Direct3D 11 side reads.
 // frame: what the other passes got, its constants' jitter and prevJitter included (pixels of the rendered rectangle,
 // y down: RtNextRun measures them from the game's two matrices). reset: the passes' history could not be continued (first frame, or the scene's origin jumped).
+// F4RHI_RTREFLECT_RAYS (live): one of metal's pixels in how many gets a ray this frame.
+static UINT ReflectRays()
+{
+    static UINT v = 0; static UINT64 at = 0; if (v && g_presentIndex - at < 15) return v;
+    char e[16]; at = g_presentIndex; const int now = f4opt::Env("F4RHI_RTREFLECT_RAYS", e, sizeof e) ? atoi(e) : 1; const UINT n = now == 2 || now == 4 ? (UINT)now : 1u;
+    if (n != v) Log("rt reflections: metal gets a ray for %s (F4RHI_RTREFLECT_RAYS)", n == 1 ? "every pixel" : n == 2 ? "one pixel in 2" : "one pixel in 4"); return v = n;
+}
 static bool ReflectRun12(const rtp::Frame& frame, bool reset)
 {
     if (rfl.failed || rfl.inputsAt != g_presentIndex + 1) return false;
-    const UINT ratio = PathReflect() && !rfl.lite && !rfl.ratioSet ? 1u : rfl.ratio;   // path tracing: a ray for every pixel (Ray Reconstruction takes noise a pixel wide out, and passes on what 2 x 2 share)
-    if (rfl.width != dv.width || rfl.height != dv.height || rfl.ratioMade != ratio) {
-        if (rfl.width) WaitForD3D12(dv.lastSubmitted);   // (made again: nothing in flight reads the old textures)
-        rfl.width = rfl.height = 0; rfl.pass.settings.ratio = rfl.ratioMade = ratio;
+    // Ray Reconstruction denoises the whole picture: the pass hands over its raw rays and how far they went (RrNative). Without it, the pass's own filter on its coarser grid.
+    // (F4RHI_RTREFLECT_RRRAW and _RES are read again here, so that one launch can show the arrangements after each other: tests)
+    { char e[8]; if (GetEnvironmentVariableA("F4RHI_RTREFLECT_RRRAW", e, sizeof e)) rfl.rrRaw = e[0] != '0'; if (GetEnvironmentVariableA("F4RHI_RTREFLECT_RES", e, sizeof e) && (e[0] == '1' || e[0] == '2' || e[0] == '4')) { rfl.ratio = rfl.rawRatio = e[0] - '0'; rfl.ratioSet = true; }
+      const UINT rays = rfl.metal ? ReflectRays() : 1u; rfl.pass.settings.sparse = rays;
+      rfl.pass.settings.limit = GetEnvironmentVariableA("F4RHI_RTREFLECT_LIMIT", e, sizeof e) ? (float)atof(e) : rays == 4 ? 2.0f : 0.0f; }
+    const bool raw = rfl.rrRaw && RrActive(); const UINT ratio = rfl.path && !rfl.lite && !rfl.ratioSet ? 1u : raw ? rfl.rawRatio : rfl.ratio;   // path tracing: a ray for every pixel (Ray Reconstruction takes noise a pixel wide out, and passes on what 2 x 2 share)
+    if (rfl.width != dv.width || rfl.height != dv.height || rfl.madeRaw != raw || rfl.madeRatio != ratio) {
+        if (rfl.width) WaitForD3D12((std::max)(dv.lastSubmitted, g.fenceValue));   // (the textures go away: last frame's lists, Ray Reconstruction's too, have to be through)
+        rfl.width = rfl.height = 0; rfl.pass.settings.ratio = rfl.madeRatio = ratio; rfl.pass.settings.rawOut = rfl.madeRaw = raw; rfl.pass.settings.denoise = rfl.denoiseAsked && !raw;
         if (!rfl.pass.Init(rt.device.Get(), dv.width, dv.height, 16)) { Log("rt reflections: Init failed (%s); off", rfl.pass.Error()); rfl.failed = true; return false; }
         rfl.pass.mark = [](ID3D12GraphicsCommandList4* l, const char* name) { Crumb(l, name); g_gpuTime.Mark(l, !strcmp(name, "reflect trace") ? "reflections trace" : !strcmp(name, "reflect water") ? "reflections water" : !strcmp(name, "reflect resolve") ? "reflections resolve" : "reflections filter"); };   // the "gpu time:" line
         rfl.pass.SetMaterialTexture(0, scene.atlas12.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
@@ -206,7 +232,7 @@ static bool ReflectRun12(const rtp::Frame& frame, bool reset)
         rfl.width = dv.width; rfl.height = dv.height; reset = true;
         const rtp::ReflectSettings& s = rfl.pass.settings;
         if (rfl.lite || s.missKeep || s.maxDist > 0 || !rfl.rrRaw || !s.ground) Log("rt reflections: profile %s: surfaces within %.0f units (0: any); rays that meet nothing %s; under Ray Reconstruction %s; weight x cube-map scale %d; ground %s; hits lit by the pass take %.2f of the cube map's place",
-            rfl.lite ? "lite" : "full, changed by switches", s.maxDist, s.missKeep ? "leave the game's cube map its share" : "take the ambient", rfl.rrRaw ? "the raw trace" : "the pass's own filter stays on", (int)s.envScaleWeight, s.ground ? "traced" : "left to the game's cube map, tops of objects traced (F4RHI_RTREFLECT_GROUND=0)", s.shadedKeep);
+            rfl.lite ? "lite" : rfl.metal ? "metal" : "full, changed by switches", s.maxDist, s.missKeep ? "leave the game's cube map its share" : "take the ambient", rfl.rrRaw ? "the raw trace and its hit distance" : "the pass's own filter stays on", (int)s.envScaleWeight, s.ground ? "traced" : "left to the game's cube map, tops of objects traced (F4RHI_RTREFLECT_GROUND=0)", s.shadedKeep);
         Log("rt reflections: ready at %ux%u (one ray for %ux%u pixels; gloss from %.2f; weight for %s lighting, cube-map gain %.2f%s; reuse of last frame's picture %d; denoiser %d, %u frames; rays %.0f units; debug %u; %.0f MB of textures)",
             dv.width, dv.height, ratio, ratio, s.glossMin, s.weight == 2 ? "GGX" : "the game's", s.envGain, s.envOnly ? ", cube-mapped surfaces only" : "", (int)rfl.reuse, (int)s.denoise, s.history, s.rayLength, s.debug, rfl.pass.TextureBytes() / 1048576.0);
         if (rfl.water) Log("rt reflections: water on: mirror rays of %.0f units off water within %.0f units, Fresnel x %.2f, at most %.2f of the water's colour replaced", s.waterReach, s.waterMaxDist, s.waterGain, s.waterCap);
@@ -219,7 +245,7 @@ static bool ReflectRun12(const rtp::Frame& frame, bool reset)
         rfl.waterNow = (UINT)(rfl.waterTris.size() / 9);
         if (rfl.waterNow) { f.water = rfl.waterTris.data(); f.waterTriangles = rfl.waterNow; rfl.waterAt = g_presentIndex + 1; ++rfl.waterFrames; }
     }
-    f.material = rfl.mat12.Get(); f.envmap = rfl.env12.Get();
+    f.material = rfl.mat12.Get(); f.envmap = rfl.env12.Get(); if (rfl.metal) f.albedo = rfl.alb12.Get();
     const bool color = rfl.reuse && rfl.color12 && rfl.colorAt == g_presentIndex && rfl.ranAt == g_presentIndex && !reset;   // the copy made in the frame just before this one
     f.prevColor = color ? rfl.color12.Get() : nullptr;
     f.scale[0] = g_renderRatio[0]; f.scale[1] = g_renderRatio[1];
@@ -228,11 +254,9 @@ static bool ReflectRun12(const rtp::Frame& frame, bool reset)
     { const float toNdc[2] = { 2.0f / RenderW(), -2.0f / RenderH() };
       for (int i = 0; i < 2; ++i) { f.jitter[i] = frame.c.jitter[i] * toNdc[i] * rfl.jitterScale; f.prevJitter[i] = frame.c.prevJitter[i] * toNdc[i] * rfl.jitterScale; }
       static bool said = false; if (!said) { said = true; Log("rt reflections: first frame: jitter %.6f %.6f (NDC; half a pixel is %.6f %.6f), render scale %.3f %.3f", f.jitter[0], f.jitter[1], 1.0f / RenderW(), 1.0f / RenderH(), f.scale[0], f.scale[1]); } }
-    // Ray Reconstruction denoises the whole picture: the pass hands over its raw trace (as the other passes do, RtNextRun)
     { static UINT64 readAt = 0; if (!readAt || g_presentIndex - readAt >= 30) { readAt = g_presentIndex ? g_presentIndex : 1; rfl.pass.settings.rare = !EnvIs("F4RHI_RTREFLECT_RARE", "0"); } }
-    rfl.pass.settings.denoise = rfl.denoiseAsked && !(rfl.rrRaw && RrActive());   // (lite: F4RHI_RTREFLECT_RRRAW=0, the own filter stays on)
     const D3D12_RESOURCE_STATES kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-    ID3D12Resource* in[3] = { rfl.mat12.Get(), rfl.env12.Get(), f.prevColor };
+    ID3D12Resource* in[4] = { rfl.mat12.Get(), rfl.env12.Get(), f.prevColor, f.albedo };
     for (ID3D12Resource* r : in) if (r) Transition(r, D3D12_RESOURCE_STATE_COMMON, kRead);
     rfl.pass.Run(rt.list.Get(), f);
     for (ID3D12Resource* r : in) if (r) Transition(r, kRead, D3D12_RESOURCE_STATE_COMMON);
@@ -241,7 +265,7 @@ static bool ReflectRun12(const rtp::Frame& frame, bool reset)
       D3D12_TEXTURE_COPY_LOCATION dst = {}, src = {}; dst.pResource = rfl.out12.Get(); src.pResource = rfl.pass.Result(); dst.Type = src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
       const D3D12_BOX box = { 0, 0, 0, w, h, 1 }; g.list->CopyTextureRegion(&dst, 0, 0, 0, &src, &box); }
     Transition(rfl.out12.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON); Transition(rfl.pass.Result(), D3D12_RESOURCE_STATE_COPY_SOURCE, kRead);
-    rfl.ranAt = rfl.outAt = g_presentIndex + 1; ++rfl.frames; if (color) ++rfl.withColor;
+    rfl.ranAt = rfl.outAt = g_presentIndex + 1; if (raw) rfl.hitAt = g_presentIndex + 1; ++rfl.frames; if (color) ++rfl.withColor;
     if (rfl.frames % 600 == 30) { Log("rt reflections: %ld frames (%ld with last frame's picture, %ld composed, %ld without a specular target); traced grid %ux%u",
         rfl.frames, rfl.withColor, rfl.composed, rfl.noSecond, rfl.pass.TracedWidth(), rfl.pass.TracedHeight()); rfl.withColor = 0; rfl.composed = 0;
         if (rfl.water) { Log("rt reflections: water: %u triangles this frame; frames with water %ld, blended into the scene %ld; water geometries registered %ld (refused %ld)", rfl.waterNow, rfl.waterFrames, rfl.waterDrawn, g_waterSeen.exchange(0), g_waterRefused.load()); rfl.waterFrames = rfl.waterDrawn = 0; } }

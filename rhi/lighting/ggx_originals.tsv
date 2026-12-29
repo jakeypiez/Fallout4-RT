@@ -189,3 +189,7 @@ comp_10b60	ps	DFComposite	0x10b60	9ae6487514df694c	10908
 comp_70821	ps	DFComposite	0x70821	0b25ed865c404ef0	3028
 comp_100068	ps	DFComposite	0x100068	80a7e72d12daa2e6	4696
 comp_110068	ps	DFComposite	0x110068	24fa889eba52f865	4912
+comp_8	ps	DFComposite	0x8	64570537eea8612e	692
+comp_10008	ps	DFComposite	0x10008	fc4f2d6f99c3fe83	908
+comp_88	ps	DFComposite	0x88	bc311693b8e8733c	896
+comp_10088	ps	DFComposite	0x10088	30831dacd8e530d5	1112

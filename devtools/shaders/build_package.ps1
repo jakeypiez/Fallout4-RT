@@ -46,9 +46,8 @@ if (-not (Test-Path -LiteralPath $archive)) { throw "no ${archive}: -Game is the
 if (-not (Get-Command $Python -ErrorAction SilentlyContinue)) { throw "no '$Python': install Python 3.10 or newer, or name it with -Python" }
 & $Python -I -c 'import sys; sys.exit(sys.version_info < (3, 10))'
 if ($LASTEXITCODE) { throw "'$Python' is not a working Python 3.10 or newer" }
-$dxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\dxc.exe" -ErrorAction SilentlyContinue | Sort-Object FullName | Select-Object -Last 1
-$fxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\fxc.exe" -ErrorAction SilentlyContinue | Select-Object -Last 1
-if (-not $dxc -or -not $fxc) { throw 'no dxc.exe or no fxc.exe: install the Windows 10/11 SDK (10.0.26100 is the one this was made with)' }
+. (Join-Path $here '..\find_sdk.ps1')   # the SDK this was made with: 10.0.26100
+$dxc = Find-SdkTool 'dxc.exe'; $fxc = Find-SdkTool 'fxc.exe'
 if (-not (Test-Path (Join-Path $dxc.DirectoryName 'dxil.dll'))) { throw "no dxil.dll beside $($dxc.FullName): without it the shaders are not signed and Direct3D 12 refuses them" }
 if ((& $dxc.FullName -help) -join ' ' -notmatch 'ps_6_5') { throw "$($dxc.FullName) does not know shader model 6.5: install a newer Windows SDK (10.0.26100 is the one this was made with)" }
 if ($Classic -and -not (Test-Path (Join-Path $here 'cut.py'))) { throw '-Classic needs cut.py, which only the classic branch has' }

@@ -1,6 +1,6 @@
 # Water, waves, fog and sunbeams
 
-State: version 1.2. In the play configuration: the depth colour of water (`F4RHI_WATER=1`, with the game's own highlight: `_GLINT=0`, `_GUIDES=0`),
+State: version 1.3 (unchanged since 1.2). In the play configuration: the depth colour of water (`F4RHI_WATER=1`, with the game's own highlight: `_GLINT=0`, `_GUIDES=0`),
 waves, the distance fog and the ground fog with its sunbeams. "Default" in the tables is what the code does with nothing set and
 `F4RHI_DEFAULTS=0`; `release_defaults.md` lists what a normal start gets. The water parts need the optional shader package.
 
@@ -87,7 +87,7 @@ vectors are untouched: nothing rises above the sheet, and swimming or floating o
 Every shader takes the outdoor fog from rows 41 to 46 of the per-frame constant buffer, and both switches change them on the way
 to the card, so all surfaces agree. `F4RHI_FOG_BRIGHT` multiplies the fog's four colours (near and far, low and high): the fog is as
 thick as the weather makes it, and darker than the sky behind it, so that hills and buildings stand out instead of bleaching.
-`F4RHI_FOG_FAR` moves the far end out (thinner fog). Both are live: the rows "Fog brightness" and "Fog amount" in Settings > Display.
+`F4RHI_FOG_FAR` moves the far end out (thinner fog). Both are live: the rows "Fog brightness" and "Fog amount" on the options window's page "Air and water".
 The bright haze round a low sun is not part of these colours and stays.
 
 ## Ground fog (`F4RHI_AIR`, 0.25 in the play configuration; row "Ground fog", 0 to 3)

@@ -2845,6 +2845,34 @@ static void S22h_DeviceRemoved(D dev, C)
     { Target t = MakeTarget(o2.dev, 16, 16); Clear(o2.ctx, t.rtv.Get(), 0, 1, 0, 1); std::vector<uint32_t> px = ReadPixels(o2.dev, o2.ctx, t.tex.Get()); if (px[0] != 0xff00ff00u) Fail("the device made after the removed one cleared a target to 0x%08x", px[0]); }
     o2.Destroy();
 }
+// N11_StandIns: views named in one place meet others in theirs, what is bound already included; N11_ViewOpaque: the fourth channel reads 1. Direct3D 11 is told the other views outright.
+static void S22k_ViewsStoodIn(D dev, C ctx)
+{
+    const bool ours = AsN11(dev) != nullptr; const UINT w = 32, h = 16; Target a[2], b[2]; ComPtr<ID3D11UnorderedAccessView> au, bu;
+    const UINT bind = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+    for (int i = 0; i < 2; ++i) for (Target* t : { &a[i], &b[i] }) { t->tex = Tex2D(dev, w, h, t == &a[i] ? DXGI_FORMAT_R11G11B10_FLOAT : DXGI_FORMAT_R16G16B16A16_FLOAT, bind); t->rtv = RTV(dev, t->tex.Get()); t->srv = SRV(dev, t->tex.Get()); }
+    HR(dev->CreateUnorderedAccessView(a[1].tex.Get(), nullptr, &au)); HR(dev->CreateUnorderedAccessView(b[1].tex.Get(), nullptr, &bu));
+    for (int i = 0; i < 2; ++i) { Clear(ctx, a[i].rtv.Get(), 0.25f, 0.5f, 0.125f, 1); Clear(ctx, b[i].rtv.Get(), 2, 3, 4, 1); }
+    Target out[3] = { MakeTarget(dev, w, h, DXGI_FORMAT_R16G16B16A16_FLOAT), MakeTarget(dev, w, h, DXGI_FORMAT_R16G16B16A16_FLOAT), MakeTarget(dev, w, h, DXGI_FORMAT_R16G16B16A16_FLOAT) };
+    ID3D11ShaderResourceView* none = nullptr; const auto show = [&](Target& to) { ResetDrawState(ctx); SetRT(ctx, to.rtv.Get()); Viewport(ctx, (float)w, (float)h); ctx->VSSetShader(VS(dev, nullptr, "VSFull").Get(), nullptr, 0);
+        ctx->PSSetShader(PS(dev, "Texture2D<float4> t : register(t0); float4 PSLook(VO i) : SV_Target { return t.Load(int3(i.pos.xy, 0)); }", "PSLook").Get(), nullptr, 0); ctx->Draw(3, 0); };
+    ColorPipe pipe(dev); ResetDrawState(ctx); pipe.Bind(ctx); Viewport(ctx, (float)w, (float)h);
+    SetRT(ctx, a[0].rtv.Get()); pipe.DrawQuad(dev, ctx, -1, -1, 0, 1, 0.5f, 0.75f, 0.5f, 0.25f);   // the left half, into the texture that is named
+    Target* const m = ours ? a : b;   // what the calls name from here on
+    if (ours) { IUnknown* was[5] = { a[0].rtv.Get(), a[0].srv.Get(), a[1].rtv.Get(), a[1].srv.Get(), au.Get() }, *now[5] = { b[0].rtv.Get(), b[0].srv.Get(), b[1].rtv.Get(), b[1].srv.Get(), bu.Get() }; N11_StandIns(ctx, 5, was, now); }
+    else SetRT(ctx, b[0].rtv.Get());
+    pipe.DrawQuad(dev, ctx, -1, 0, 1, 1, 0.5f, 5, 6, 7);   // nothing bound anew: the bound target has changed
+    { const FLOAT c[4] = { 0.5f, 9, 0.5f, 1 }; ctx->ClearRenderTargetView(m[1].rtv.Get(), c); }
+    SetRT(ctx, m[1].rtv.Get()); pipe.Bind(ctx); pipe.DrawQuad(dev, ctx, 0, -1, 1, 0, 0.5f, 8, 0.0625f, 3);
+    SetRT(ctx, nullptr); ctx->PSSetShaderResources(0, 1, m[1].srv.GetAddressOf()); show(out[0]);
+    ctx->PSSetShaderResources(0, 1, &none); SetRT(ctx, nullptr); { const FLOAT c[4] = { 11, 0.5f, 2, 1 }; ctx->ClearUnorderedAccessViewFloat((ours ? au : bu).Get(), c); } ctx->PSSetShaderResources(0, 1, m[1].srv.GetAddressOf()); show(out[1]);
+    if (ours) N11_StandIns(ctx, 0, nullptr, nullptr); else ctx->PSSetShaderResources(0, 1, a[1].srv.GetAddressOf());
+    show(out[2]);   // the texture that is named is read again, without being bound anew
+    ctx->PSSetShaderResources(0, 1, &none); SetRT(ctx, nullptr);
+    for (int i = 0; i < 2; ++i) { CapTex(dev, ctx, Fmt("the named texture %d", i), a[i].tex.Get(), 1e-6); CapTex(dev, ctx, Fmt("the one in its place %d", i), b[i].tex.Get(), 1e-6); } for (int i = 0; i < 3; ++i) CapTex(dev, ctx, Fmt("what was read %d", i), out[i].tex.Get(), 1e-6);
+    Clear(ctx, b[0].rtv.Get(), 2, 3, 4, ours ? 0.25f : 1.0f); if (ours) N11_ViewOpaque(b[0].srv.Get()); ctx->PSSetShaderResources(0, 1, b[0].srv.GetAddressOf()); show(out[0]); ctx->PSSetShaderResources(0, 1, &none); SetRT(ctx, nullptr);
+    CapTex(dev, ctx, "an opaque view", out[0].tex.Get(), 1e-6);
+}
 
 // ResizeTarget in a window, ResizeBuffers(0, 0) to the window's new size, another size and format; then (n11 only, and only
 // with a display attached) the borderless "fullscreen" of the layer and back.
@@ -3079,6 +3107,7 @@ static const Scenario kScenarios[] = {
     SW(S17_SwapChainFrames), SW(S17b_SwapChainChurn600Frames), SW(S17c_ResizeBuffers),
     // S22: the layer's open items
     SC(S22a_ConstantBufferSmallerThanTheShaderDeclares), SC(S22b_UpdateSubresourceOnDepthTextures), SC(S22c_PredicatesAcrossFlushAndOnDeferredContexts), SC(S22d_GpuCopiesIntoDynamicBuffers), SC(S22e_ExecuteCommandListOnADeferredContext), SC(S22f_CommandListsNeverExecuted),
+    SC(S22k_ViewsStoodIn),
     // S23: draw packets on worker threads together with the above
     SC(S23a_GeoPacketsConstantBuffersSmallerThanTheShaderDeclares), SC(S23d_GeoWorkersQueriesAndPredicatesAcrossSubmits),
     SW(S22j_SwapChainResizeTargetAndFullscreen),

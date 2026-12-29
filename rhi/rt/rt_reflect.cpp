@@ -27,12 +27,12 @@ struct ReflCb {                    // rt_reflect.hlsl: ReflCb
     float maxDist, maxDistFade, groundZ, shadedKeep;
     UINT  waterCount; float waterReach, waterGain, waterMaxDist;
     float waterMin[3], waterCap;
-    float waterMax[3], pad2;
-    UINT  rareHistory; float rareBlur, pad3[2];
+    float waterMax[3]; UINT sparse;
+    float limit; UINT rareHistory; float rareBlur, pad3;
 };
 static_assert(sizeof(ReflCb) == 256, "ReflCb must match rt_reflect.hlsl");
 enum { P_TRACE, P_TEMPORAL, P_ATROUS, P_RESOLVE, P_WATER, P_COUNT };
-enum : UINT { REFL_REUSE = 1, REFL_SKYCUBE = 2, REFL_ENVONLY = 4, REFL_NOVIRTUAL = 8, REFL_W_VANILLA = 16, REFL_W_GGX = 32, REFL_ENVMAP = 64, REFL_MISSKEEP = 128, REFL_PICK = 256, REFL_W_ENVSCALE = 512, REFL_SOFTGATE = 4096, REFL_STEADY = 8192, REFL_WATER = 1024, REFL_NOGROUND = 2048 };
+enum : UINT { REFL_REUSE = 1, REFL_SKYCUBE = 2, REFL_ENVONLY = 4, REFL_NOVIRTUAL = 8, REFL_W_VANILLA = 16, REFL_W_GGX = 32, REFL_ENVMAP = 64, REFL_MISSKEEP = 128, REFL_PICK = 256, REFL_W_ENVSCALE = 512, REFL_SOFTGATE = 4096, REFL_STEADY = 8192, REFL_METAL = 16384, REFL_RAWOUT = 32768, REFL_WATER = 1024, REFL_NOGROUND = 2048 };
 enum { kCbSlots = 64, kCbHalf = 768, kCbSize = 2 * kCbHalf };   // a slot: RtCb, then ReflCb (768 as rt_passes.cpp's slot: rtp::Constants is 576 bytes since the merge with w3-rtscale and w3-lights)
 static_assert(sizeof(Constants) <= kCbHalf, "the constants no longer fit their half of a slot");
 const D3D12_RESOURCE_STATES kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, kWrite = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
@@ -70,7 +70,7 @@ bool Reflections::MakeTex(Tex& t, UINT w, UINT h, DXGI_FORMAT f)
     D3D12_RESOURCE_DESC d = {}; d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; d.Width = w; d.Height = h; d.DepthOrArraySize = 1; d.MipLevels = 1; d.Format = f;
     d.SampleDesc.Count = 1; d.Flags = f == DXGI_FORMAT_R8_UNORM ? D3D12_RESOURCE_FLAG_NONE : D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     t.state = f == DXGI_FORMAT_R8_UNORM ? D3D12_RESOURCE_STATE_COPY_DEST : kRead;
-    bytes_ += (UINT64)w * h * (f == DXGI_FORMAT_R8_UNORM ? 1 : f == DXGI_FORMAT_R16G16_FLOAT ? 4 : 8);
+    bytes_ += (UINT64)w * h * (f == DXGI_FORMAT_R8_UNORM ? 1 : f == DXGI_FORMAT_R16_FLOAT ? 2 : f == DXGI_FORMAT_R16G16_FLOAT ? 4 : 8);
     return SUCCEEDED(device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, t.state, nullptr, IID_PPV_ARGS(&t.r)));
 }
 void Reflections::Use(ID3D12GraphicsCommandList4* list, Tex& t, D3D12_RESOURCE_STATES s)
@@ -88,7 +88,8 @@ bool Reflections::Init(ID3D12Device5* device, UINT width, UINT height, UINT maxM
     inc_ = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     root_.Reset(); heap_.Reset(); cb_.Reset(); dummy_.Reset(); blueUpload_.Reset(); waterBuf_.Reset(); waterAt_ = nullptr; waterMade_ = waterBound_ = false; waterNow_ = 0; cbAt_ = nullptr; blueSent_ = false; reset_ = true; pass_ = cur_ = 0;
     for (auto& p : pso_) p.Reset();
-    for (Tex* t : { &blue_, &raw_, &geo_[0], &geo_[1], &hist_[0], &hist_[1], &mom_[0], &mom_[1], &filt_[0], &filt_[1], &result_, &wraw_, &wgeo_, &rare_, &rareHist_[0], &rareHist_[1], &rareMom_[0], &rareMom_[1], &rareFilt_[0], &rareFilt_[1] }) t->r.Reset();
+    for (Tex* t : { &blue_, &raw_, &geo_[0], &geo_[1], &hist_[0], &hist_[1], &mom_[0], &mom_[1], &filt_[0], &filt_[1], &result_, &hit_, &wraw_, &wgeo_, &rare_, &rareHist_[0], &rareHist_[1], &rareMom_[0], &rareMom_[1], &rareFilt_[0], &rareFilt_[1] }) t->r.Reset();
+    rawMade_ = settings.rawOut;
 
     // the layout rt_common.hlsli declares (as rtp::Passes'), and this pass's own: constants b3, textures t20..t23
     D3D12_DESCRIPTOR_RANGE pass[3] = {}, mat = {};
@@ -139,7 +140,8 @@ bool Reflections::Init(ID3D12Device5* device, UINT width, UINT height, UINT maxM
     // the moments: two numbers as they always were, or four (settings.wideMoments: the cheap profile keeps the share of rays that met something in the fourth)
     const DXGI_FORMAT F = DXGI_FORMAT_R16G16B16A16_FLOAT, M = settings.wideMoments || settings.missKeep ? F : DXGI_FORMAT_R16G16_FLOAT;
     bool ok = MakeTex(blue_, 64, 64, DXGI_FORMAT_R8_UNORM) && MakeTex(raw_, tw, th, F) && MakeTex(result_, w_, h_, F);
-    for (int i = 0; i < 2 && ok; ++i) ok = MakeTex(geo_[i], tw, th, F) && MakeTex(hist_[i], tw, th, F) && MakeTex(mom_[i], tw, th, M) && MakeTex(filt_[i], tw, th, F);
+    if (rawMade_) ok = ok && MakeTex(geo_[0], tw, th, F) && MakeTex(hit_, w_, h_, DXGI_FORMAT_R16_FLOAT);   // (one geometry texture: nothing looks back)
+    else for (int i = 0; i < 2 && ok; ++i) ok = MakeTex(geo_[i], tw, th, F) && MakeTex(hist_[i], tw, th, F) && MakeTex(mom_[i], tw, th, M) && MakeTex(filt_[i], tw, th, F);
     if (!ok) { error_ = "textures"; return false; }
     if (settings.water) {   // the water pass's two textures on the traced grid, and its triangles: one stretch of the buffer a frame in flight
         bd.Width = (UINT64)kFrameSets * kWaterTriangles * 36;
@@ -182,7 +184,7 @@ void Reflections::Dispatch(ID3D12GraphicsCommandList4* list, int pipeline, const
 {
     const Frame& f = frame_.scene;
     ID3D12Resource* srv[kSrvs] = { blue_.r.Get(), f.depth, f.normal, f.motion, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, frame_.material, frame_.prevColor, frame_.skyCube, frame_.envmap,
-                                   waterBound_ ? wgeo_.r.Get() : nullptr, waterBound_ ? wraw_.r.Get() : nullptr };   // (bound for the resolve alone: the water pass writes them)
+                                   waterBound_ ? wgeo_.r.Get() : settings.metal ? frame_.albedo : nullptr, waterBound_ ? wraw_.r.Get() : nullptr };   // (bound for the resolve alone: the water pass writes them)
     ID3D12Resource* out[kUavs] = {};
     for (int i = 0; i < 6; ++i) if (own[i]) { Use(list, *own[i], kRead); srv[4 + i] = own[i]->r.Get(); }
     for (int i = 0; i < kUavs; ++i) if (uav[i]) { Use(list, *uav[i], kWrite); out[i] = uav[i]->r.Get(); }
@@ -253,9 +255,12 @@ void Reflections::Prepare(ID3D12GraphicsCommandList4* list, const ReflectFrame& 
     if (!s.ground) { r.flags |= REFL_NOGROUND; r.groundZ = s.groundZ; }
     if (s.softGate) r.flags |= REFL_SOFTGATE;
     if (s.steady) r.flags |= REFL_STEADY;
+    if (rawMade_) r.flags |= REFL_RAWOUT;
+    r.sparse = rawMade_ && ratio == 1 && !s.debug && s.weight && (s.sparse == 2 || s.sparse == 4) ? s.sparse : 1u; sparse_ = r.sparse; r.limit = rawMade_ && s.limit > 0 ? s.limit : 0;
+    if (s.metal && frame_.albedo) r.flags |= REFL_METAL;
     r.shadedKeep = (std::min)(1.0f, (std::max)(0.0f, s.shadedKeep));
     // water: this frame's triangles into this frame's stretch of the buffer, and the box around them (a flat sheet has no height: a unit added)
-    waterNow_ = waterMade_ && frame.water ? (std::min)(frame.waterTriangles, (UINT)kWaterTriangles) : 0;
+    waterNow_ = waterMade_ && frame.water && !s.metal ? (std::min)(frame.waterTriangles, (UINT)kWaterTriangles) : 0;
     if (waterNow_) {
         float* at = waterAt_ + (size_t)(cur_ % kFrameSets) * kWaterTriangles * 9; memcpy(at, frame.water, (size_t)waterNow_ * 36);
         for (int k = 0; k < 3; ++k) { r.waterMin[k] = 1e30f; r.waterMax[k] = -1e30f; }
@@ -293,31 +298,30 @@ void Reflections::Run(ID3D12GraphicsCommandList4* list, const ReflectFrame& fram
 {
     Prepare(list, frame);
     const UINT ratio = ratioMade_, rw = rw_, rh = rh_;
-    // Settings::rare (rt_reflect.hlsl, "rare light"). With the raw trace handed over, this file's own accumulation and filter are
-    // free and hold the rare light alone; beside the own denoiser it gets textures of its own, made when first needed.
-    const bool raw = !settings.denoise; bool rare = settings.rare && !external && (raw || !settings.missKeep);
+    // Settings::rare (rt_reflect.hlsl, "rare light"): textures of its own, made when first needed. Under rawOut it is all that looks back at
+    // last frame, so the second geometry texture is made with them. Not with sparse: a pixel then counts for its block, and is not itself rare.
+    bool rare = settings.rare && !external && sparse_ <= 1 && (!settings.denoise || !settings.missKeep);
     if (rare) {
         const UINT w = (UINT)raw_.r->GetDesc().Width, h = raw_.r->GetDesc().Height; const DXGI_FORMAT F = DXGI_FORMAT_R16G16B16A16_FLOAT;
-        rare = rare_.r || MakeTex(rare_, w, h, F);
-        for (int i = 0; i < 2 && rare && !raw; ++i) rare = (rareHist_[i].r || MakeTex(rareHist_[i], w, h, F)) && (rareMom_[i].r || MakeTex(rareMom_[i], w, h, DXGI_FORMAT_R16G16_FLOAT)) && (rareFilt_[i].r || MakeTex(rareFilt_[i], w, h, F));
+        rare = (rare_.r || MakeTex(rare_, w, h, F)) && (geo_[1].r || MakeTex(geo_[1], w, h, F));
+        for (int i = 0; i < 2 && rare; ++i) rare = (rareHist_[i].r || MakeTex(rareHist_[i], w, h, F)) && (rareMom_[i].r || MakeTex(rareMom_[i], w, h, DXGI_FORMAT_R16G16_FLOAT)) && (rareFilt_[i].r || MakeTex(rareFilt_[i], w, h, F));
     }
-    Tex* const rHist = raw ? hist_ : rareHist_; Tex* const rMom = raw ? mom_ : rareMom_; Tex* const rFilt = raw ? filt_ : rareFilt_;
-    const int mode = (rare ? 1 : 0) | (raw ? 2 : 0); if (mode != rareMode_) { reset_ = true; rareMode_ = mode; }   // (the textures hold something else now)
-    const UINT cu = cur_ & 1, pr = cu ^ 1;
-    { Tex* srv[6] = {}; Tex* uav[3] = { &raw_, &geo_[cu], nullptr }; Dispatch(list, P_TRACE, "reflect trace", tw_, th_, srv, uav, 0); }
+    if ((int)rare != rareMode_) { reset_ = true; rareMode_ = rare; }   // (just switched on: what the textures hold is old)
+    const UINT cu = rawMade_ && !rare ? 0u : cur_ & 1, pr = cu ^ 1; geoAt_ = cu;
+    { Tex* srv[6] = {}; Tex* uav[3] = { &raw_, &geo_[cu], nullptr }; const UINT bx = sparse_ > 1 ? 2 : 1, by = sparse_ > 2 ? 2 : 1; Dispatch(list, P_TRACE, "reflect trace", (tw_ + bx - 1) / bx, (th_ + by - 1) / by, srv, uav, 0); }   // (sparse: a thread a block)
     if (waterNow_) { Tex* srv[6] = {}; Tex* uav[3] = { &wraw_, &wgeo_, nullptr }; Dispatch(list, P_WATER, "reflect water", tw_, th_, srv, uav, 0); }
     Tex* smooth = nullptr;
     if (rare) {
         { Tex* srv[6] = { &geo_[cu], nullptr, &raw_, nullptr, nullptr, nullptr }; Tex* uav[3] = { &rare_, nullptr, nullptr }; Dispatch(list, P_ATROUS, "reflect rare split", tw_, th_, srv, uav, 0, 1); }
-        { Tex* srv[6] = { &geo_[cu], &geo_[pr], &raw_, &rHist[pr], &rMom[pr], &rare_ }; Tex* uav[3] = { &rHist[cu], &rMom[cu], &rFilt[0] };
+        { Tex* srv[6] = { &geo_[cu], &geo_[pr], &raw_, &rareHist_[pr], &rareMom_[pr], &rare_ }; Tex* uav[3] = { &rareHist_[cu], &rareMom_[cu], &rareFilt_[0] };
           Dispatch(list, P_TEMPORAL, "reflect rare temporal", tw_, th_, srv, uav, 0, 2); }
         const UINT n = (std::min)(settings.rareAtrous, 6u);
-        for (UINT i = 0; i < n; ++i) { Tex* srv[6] = { &geo_[cu], nullptr, &rFilt[i & 1], &raw_, nullptr, nullptr }; Tex* uav[3] = { &rFilt[(i & 1) ^ 1], nullptr, nullptr };
+        for (UINT i = 0; i < n; ++i) { Tex* srv[6] = { &geo_[cu], nullptr, &rareFilt_[i & 1], &raw_, nullptr, nullptr }; Tex* uav[3] = { &rareFilt_[(i & 1) ^ 1], nullptr, nullptr };
             Dispatch(list, P_ATROUS, "reflect rare filter", tw_, th_, srv, uav, 1u << i, 2); }
-        smooth = &rFilt[n & 1];
+        smooth = &rareFilt_[n & 1];
     }
-    Tex* out = rare ? &rare_ : &raw_; bool own = settings.denoise;
-    if (settings.denoise && external) {
+    Tex* out = rare ? &rare_ : &raw_; bool own = settings.denoise && !rawMade_;
+    if (own && external) {
         Use(list, raw_, kRead); Use(list, geo_[cu], kRead); Use(list, filt_[0], kWrite);
         const ReflectSignal sig = { raw_.r.Get(), geo_[cu].r.Get(), filt_[0].r.Get(), ratio, tw_, th_ };
         if (external(list, sig)) { own = false; out = &filt_[0]; }
@@ -335,10 +339,10 @@ void Reflections::Run(ID3D12GraphicsCommandList4* list, const ReflectFrame& fram
         out = &filt_[n & 1];
     }
     if (waterNow_) { Use(list, wraw_, kRead); Use(list, wgeo_, kRead); waterBound_ = true; }
-    { Tex* srv[6] = { &geo_[cu], nullptr, out, &raw_, rare ? smooth : own ? &hist_[cu] : nullptr, rare ? &rMom[cu] : own ? &mom_[cu] : nullptr }; Tex* uav[3] = { &result_, nullptr, nullptr };
+    { Tex* srv[6] = { &geo_[cu], nullptr, out, &raw_, rare ? smooth : own ? &hist_[cu] : nullptr, rare ? &rareMom_[cu] : own ? &mom_[cu] : nullptr }; Tex* uav[3] = { &result_, rawMade_ ? &hit_ : nullptr, nullptr };
       Dispatch(list, P_RESOLVE, "reflect resolve", rw, rh, srv, uav, rare ? 2u : own ? 1u : 0u); }   // (1: t_d holds this frame's moments; 2: t_c the rare light, t_d its moments)
     waterBound_ = false;
-    Use(list, result_, kRead); Use(list, raw_, kRead); Use(list, geo_[cu], kRead); Use(list, hist_[cu], kRead);
+    Use(list, result_, kRead); Use(list, raw_, kRead); Use(list, geo_[cu], kRead); if (rawMade_) Use(list, hit_, kRead); else Use(list, hist_[cu], kRead);
     ++cur_; reset_ = !own && !rare;   // (without this file's accumulation there is no history to continue from)
 }
 

@@ -18,6 +18,8 @@
 // (no pixel of the 5 x 5 around above 80 of 255): the mean in grey levels, and the pixels brighter than 1.5 x the
 // brightest reference pixel of their 5 x 5 + 4 grey levels (specks). GPU time of the traces and the upsample by
 // timestamp queries, 16 frames.
+// -specks -today: the model behind the display transform with f4rr's detour (as the game has it without F4RHI_DLSS_HDR); without it: on the linear picture.
+static bool gToday = false;
 struct SpeckRow { const char* size; const char* name; double rawMean = 0, single = 0, spots = 0, outMean = 0, outDark = 0, outSpecks = 0, mae = 0, flicker = 0, ms = 0, msLeast = 0; bool ok = true; };
 
 static void RawStats(const Img& g, SpeckRow& r, int frames)
@@ -53,7 +55,7 @@ static void SpeckScene(Size& quality, Size& native, const std::string& out, bool
     const Mode* modes[4] = { &kFull, &kHalf, &kSplit4, &kSplit1 }; Size* sizes[2] = { &quality, &native }; const char* sizeNames[2] = { "2560x1440 -> 3840x2160", "3840x2160 -> 3840x2160" };
     const int kStat = 4; std::vector<SpeckRow> rows;
     for (int si = 0; si < 2; ++si) for (int mi = 0; mi < 4; ++mi) {
-        Size& s = *sizes[si]; const Mode& m = *modes[mi]; SpeckRow r; r.size = sizeNames[si]; r.name = m.name; printf("  %s, %s\n", r.size, r.name);
+        Size& s = *sizes[si]; Mode m = *modes[mi]; if (gToday) m.toneMapFirst = m.inverse = m.hue = true; SpeckRow r; r.size = sizeNames[si]; r.name = m.name; printf("  %s, %s\n", r.size, r.name);
         Camera cam = CameraAt(0); s.p.ResetHistory(); UINT n = 0; float sx, sy; Img d, was;
         for (int i = 0; i < 48 && r.ok; ++i) { JitterOf(s, m, n++, &sx, &sy); Trace(s, cam, cam, sx, sy, m, { 0, 0, 0 }, { 0, 0, 0 }); r.ok = Upscale(s, cam, sx, sy, m, i == 0); }
         timedFrames = 0; memset(catSum, 0, sizeof catSum); timing = true;

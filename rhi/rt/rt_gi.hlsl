@@ -36,7 +36,7 @@ float3 Shade(uint2 px, uint k, float3 at, float3 d, RtHit h)
 #else
     const bool paths = false;
 #endif
-    bool cache = (g_flags & RT_FLAG_CACHE) != 0, seen = false;   // seen: the screen gave the further bounces
+    bool cache = false, seen = false; if (g_flags & RT_FLAG_CACHE) cache = RcHere(at, h.normal);   // seen: the screen gave the further bounces
 #ifndef RT_CACHE_UPDATE
     if (!paths && (g_flags & (RT_FLAG_FEEDBACK | RT_FLAG_LIT)) && !(cache && (c_flags & RC_ALWAYS))) {
         float4 c = mul(g_worldToPrevClip, float4(at, 1));

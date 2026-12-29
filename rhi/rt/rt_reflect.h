@@ -25,6 +25,7 @@ struct ReflectFrame {
                                           // other targets; null: every hit is lit here and every miss is the cube map or the ambient
     ID3D12Resource* skyCube = nullptr;    // a cube map of the sky in scene space, linear, for misses that are not on screen; null: the ambient
     ID3D12Resource* envmap = nullptr;     // the game's target 29 (y: cube-map index, z: its scale), for ReflectSettings::envOnly and for the weight
+    ID3D12Resource* albedo = nullptr;     // the game's target 26, for ReflectSettings::metal (its alpha holds the materials' marks)
     float scale[2] = { 1, 1 };            // the share of its targets the game rendered into this frame (DLSS quality: 0.667)
     float jitter[2] = { 0, 0 };           // this frame's projection offset in NDC units (the game's fOffsetX / fOffsetY): an unjittered NDC p was drawn at p + jitter
     float prevJitter[2] = { 0, 0 };       // last frame's
@@ -44,6 +45,9 @@ struct ReflectSettings {
     bool  reuse = true;             // hits the camera sees take last frame's lit colour (needs ReflectFrame::prevColor)
     bool  envOnly = false;          // trace only where the game has a cube map (ReflectFrame::envmap)
     bool  denoise = true;           // off: Result() is the raw trace, upsampled
+    bool  rawOut = false;           // for DLSS Ray Reconstruction (with denoise off; read at Init): HitDistance() is written too, and the textures of this file's own filter are not made
+    UINT  sparse = 1;               // with rawOut, ratio 1 and a weight: 2, 4: one pixel in so many is traced, another each frame, and counts for so many (no two pixels share a ray)
+    float limit = 2.0f;             // with rawOut: a ray is at most this many times as bright as the brightest traced pixel around it (0: no limit)
     UINT  weight = 0;               // 0: Result() rgb is the radiance itself; 1 / 2: it is multiplied by what the surface reflects of it (rt_reflect_weight.hlsli,
                                     // ReflWeight: 1 the game's own lighting, 2 the GGX replacement) and by a: ready to be added to the specular light
     // Rare light (rt_reflect.hlsl): the few samples far brighter than their neighbourhood are taken out of the trace, averaged by
@@ -68,6 +72,7 @@ struct ReflectSettings {
     bool  envScaleWeight = false;   // with weight: x min(the material's cube-map scale, 1) on cube-mapped surfaces, as the GGX composite weighs its cube map
     float maxDist = 0;              // surfaces further from the camera than this are left to the game (0: no limit) ...
     float maxDistFade = 0.2f;       // ... the traced share fading out over this share of it
+    bool  metal = false;            // surfaces marked as metal (rhi/lighting/metal.hlsli) are traced whole, and nothing else (F4RHI_RTREFLECT=metal); not together with water
     bool  steady = false;           // temporal pass: one-ray samples limited to twice their brightest neighbour; with nothing moving the history is not cut by the colour clamp (F4RHI_RTREFLECT_STEADY=1)
     bool  softGate = false;         // the resolve decides traced / not traced by the gloss filtered over the surface around a pixel (F4RHI_RTREFLECT_SOFTGATE=1)
     bool  ground = true;            // false: ground is not traced and keeps the game's cube map (F4RHI_RTREFLECT_GROUND=0, the cheap profile's default):
@@ -110,8 +115,9 @@ public:
     ID3D12RootSignature* RootSignature() const { return root_.Get(); }
 
     ID3D12Resource* Result() const { return result_.r.Get(); }   // the game's target size, R16G16B16A16_FLOAT
+    ID3D12Resource* HitDistance() const { return hit_.r.Get(); }   // ReflectSettings::rawOut: R16_FLOAT, the game's target size: how far the pixel's ray went, scene units (65504: it met nothing; 0: no ray)
     ID3D12Resource* Raw() const { return raw_.r.Get(); }         // the traced grid (for tests and NRD)
-    ID3D12Resource* Geo() const { return geo_[(cur_ + 1) & 1].r.Get(); }           // the last Run's geometry on the traced grid
+    ID3D12Resource* Geo() const { return geo_[geoAt_].r.Get(); }   // the last Run's geometry on the traced grid
     ID3D12Resource* History() const { return hist_[(cur_ + 1) & 1].r.Get(); }      // the last Run's accumulation, a = frames
     UINT TracedWidth() const { return tw_; } UINT TracedHeight() const { return th_; }   // of the last Run
     UINT64 TextureBytes() const { return bytes_; }
@@ -134,11 +140,11 @@ private:
     Microsoft::WRL::ComPtr<ID3D12PipelineState> pso_[5];
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap_;
     Microsoft::WRL::ComPtr<ID3D12Resource> cb_, dummy_, blueUpload_, waterBuf_;
-    Tex blue_, raw_, geo_[2], hist_[2], mom_[2], filt_[2], result_, wraw_, wgeo_, rare_, rareHist_[2], rareMom_[2], rareFilt_[2];
-    unsigned char* cbAt_ = nullptr; float* waterAt_ = nullptr; UINT waterNow_ = 0; bool waterMade_ = false, waterBound_ = false;
-    UINT w_ = 0, h_ = 0, rw_ = 0, rh_ = 0, tw_ = 0, th_ = 0, ratioMade_ = 0, inc_ = 0, maxTex_ = 0, pass_ = 0, cbSlot_ = 0, cur_ = 0;
+    Tex blue_, raw_, geo_[2], hist_[2], mom_[2], filt_[2], result_, hit_, wraw_, wgeo_, rare_, rareHist_[2], rareMom_[2], rareFilt_[2];
+    unsigned char* cbAt_ = nullptr; float* waterAt_ = nullptr; UINT waterNow_ = 0; bool waterMade_ = false, waterBound_ = false, rawMade_ = false;
+    UINT w_ = 0, h_ = 0, rw_ = 0, rh_ = 0, tw_ = 0, th_ = 0, ratioMade_ = 0, sparse_ = 1, inc_ = 0, maxTex_ = 0, pass_ = 0, cbSlot_ = 0, cur_ = 0;
     float lastScale_[2] = { 0, 0 }; UINT lastRatio_ = 0;
-    bool reset_ = true, blueSent_ = false; int rareMode_ = -1;
+    bool reset_ = true, blueSent_ = false; int rareMode_ = -1; UINT geoAt_ = 0;   // geoAt_: which of geo_ the last Run wrote
     UINT64 bytes_ = 0;
     ReflectFrame frame_;
     const char* error_ = "";

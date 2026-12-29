@@ -260,6 +260,20 @@ float CornerAlpha(RtInstance i, uint prim, float2 bary)
 }
 
 // ---- rays -------------------------------------------------------------------------------------------------------
+// RT_QUERY declares the query `q` a function traces with. A RayQuery is traversal state plus a stack, and these functions
+// are inlined at every call: with a query each, the indirect trace held 13. Mesa's driver for AMD (RADV) gives every query
+// its own stack, in the group's fast shared memory while they fit there and in scratch memory when they do not. Rays of a
+// shader never overlap (no candidate loop starts another ray), so with RT_ONE_QUERY they all share one. RX 7800 XT,
+// 1707 x 960: indirect trace 15.7 -> 5.5 ms indoors, 8.0 -> 2.5 in Boston. RTX 5090: the same time and the same
+// picture either way (rt_test.exe, 2560 x 1440). The builds define it for the shaders that trace
+// (one_query.ps1); one that traces nothing must not hold a query (dxc refuses it), and without it everything still works.
+// Two tidier forms (one shared trace function with a static query) hung vkd3d-proton's shader converter: test there.
+#ifdef RT_ONE_QUERY
+static RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+#define RT_QUERY
+#else
+#define RT_QUERY RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q
+#endif
 // Thin things (RT_FLAG_TRANSMIT, RT_INST_THIN): a ray has met the solid part of triangle prim of instance i, whose material there is m.
 // True: the ray goes on, `through` dimmed by the layer's share and pulled toward its hue (the colour over its
 // largest channel: a green leaf passes green light at full strength and less of the rest). False: the surface stops
@@ -285,8 +299,8 @@ bool OwnSheet(RtInstance i, float t) { return t < g_ownSheet && ((i.flags & RT_I
 float3 Visibility(float3 o, float3 d, float tMin, float tMax)
 {
     RayDesc r; r.Origin = o; r.Direction = d; r.TMin = tMin; r.TMax = tMax;
-    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
-    q.TraceRayInline(g_scene, 0, RT_MASK_OPAQUE | RT_MASK_CUTOUT | RT_MASK_GLASS | RT_MASK_LOD | g_rtBody, r);
+    RT_QUERY;
+    q.TraceRayInline(g_scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, RT_MASK_OPAQUE | RT_MASK_CUTOUT | RT_MASK_GLASS | RT_MASK_LOD | g_rtBody, r);
     float3 through = 1; uint layers = 0;
     while (q.Proceed()) {
         if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE) continue;
@@ -309,7 +323,7 @@ static const float kRtNoOccluder = 65504.0;   // the largest half float
 float3 VisibilityT(float3 o, float3 d, float tMin, float tMax, out float t)
 {
     RayDesc r; r.Origin = o; r.Direction = d; r.TMin = tMin; r.TMax = tMax;
-    RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+    RT_QUERY;
     q.TraceRayInline(g_scene, 0, RT_MASK_OPAQUE | RT_MASK_CUTOUT | RT_MASK_GLASS | RT_MASK_LOD | g_rtBody, r);
     float3 through = 1; float tGlass = kRtNoOccluder; uint layers = 0;
     while (q.Proceed()) {
@@ -332,7 +346,7 @@ struct RtHit { float t; float3 normal; float3 albedo; float3 emissive; uint inst
 bool Closest(float3 o, float3 d, float tMin, float tMax, out RtHit h)
 {
     RayDesc r; r.Origin = o; r.Direction = d; r.TMin = tMin; r.TMax = tMax;
-    RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+    RT_QUERY;
     q.TraceRayInline(g_scene, 0, RT_MASK_OPAQUE | RT_MASK_CUTOUT | g_rtBody, r);
     while (q.Proceed()) {
         if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE) continue;

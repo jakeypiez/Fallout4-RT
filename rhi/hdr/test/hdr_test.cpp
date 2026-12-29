@@ -183,9 +183,9 @@ static std::vector<double> Read(Gpu& g, Tex& t)
     g.ctx->Unmap(s.Get(), 0); return o;
 }
 static std::vector<unsigned char> ReadFile(const std::string& path) { std::vector<unsigned char> b; FILE* f = nullptr; if (fopen_s(&f, path.c_str(), "rb") || !f) return b; fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET); b.resize(n > 0 ? n : 0); if (n > 0 && fread(b.data(), 1, n, f) != (size_t)n) b.clear(); fclose(f); return b; }
-static ComPtr<ID3D11PixelShader> Replacement(Gpu& g, int which, double P, double shoulder, double scene)
+static ComPtr<ID3D11PixelShader> Replacement(Gpu& g, int which, double P, double shoulder, double scene, bool positive = false)
 {
-    D3D_SHADER_MACRO m[6]; HdrMacroText t; HdrMacros(m, &t, P, shoulder, scene, which == 1, P > 1.0001);
+    D3D_SHADER_MACRO m[8]; HdrMacroText t; HdrMacros(m, &t, P, shoulder, scene, which == 1, P > 1.0001, positive);
     ComPtr<ID3DBlob> b = Compile(which == 2 ? kHdrLut : kHdrTonemap, which == 2 ? sizeof kHdrLut - 1 : sizeof kHdrTonemap - 1, "main", "ps_5_0", m); ComPtr<ID3D11PixelShader> ps;
     if (b) g.dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &ps); return ps;
 }
@@ -257,6 +257,11 @@ static void PartShaders(Gpu& g, const std::string& blobs)
                 if (over && keep == 1) { double clip[3], got[3], L, C, H, L1, C1, H1; for (int k = 0; k < 3; ++k) { clip[k] = fmin(fmax(game[k], 0), 1); got[k] = m[i + k]; } hdrm::OkLch(clip, &L, &C, &H); hdrm::OkLch(got, &L1, &C1, &H1); if (L > 0.1 && C / L > 0.02) { double d = fabs(H - H1); if (d > 180) d = 360 - d; worstHue = fmax(worstHue, d); ++hues; } } }
             Check(worst < 2e-3 && worstLow < 1e-6 && (keep < 1 || (worstHue < 0.1 && hues > 1000)), "%s, %s, colour match %s: against the CPU arithmetic within %.1e; under the shoulder no difference from 0 %% (%.1e)%s", variant ? "fade variant" : "tone map", s.name, k11 == 0 ? "not given (100 %)" : keep == 1 ? "100 %" : "60 %", worst, worstLow, keep == 1 ? "; hue is the game's" : ""); }
         keepAt(0);
+        // (d) nothing below 0 (what the DLL compiles in): otherwise the same picture
+        for (double P : { 1.0, 5.0 }) { ComPtr<ID3D11PixelShader> plain = Replacement(g, variant, P, 0.5, 1.0), held = Replacement(g, variant, P, 0.5, 1.0, true); if (!plain || !held) return;
+            Draw(g, plain.Get(), outA, srv, 4, smp, 4, cb.Get(), 2); std::vector<double> p = Read(g, outA); Draw(g, held.Get(), outA, srv, 4, smp, 4, cb.Get(), 2); std::vector<double> q = Read(g, outA); double worst = 0, least = 0; size_t below = 0;
+            for (size_t i = 0; i < p.size(); ++i) { const double want = i % 4 < 3 ? fmax(p[i], 0) : p[i]; if (i % 4 < 3 && p[i] < 0) { ++below; least = fmin(least, p[i]); } worst = fmax(worst, fabs(q[i] - want) / fmax(fabs(want), 0.05)); }
+            Check(worst < 1e-5, "%s, %s, peak %.0f x: with nothing below 0 the picture is otherwise the same (%.1e); %.1f %% of the values would have been below 0, down to %.3f", variant ? "fade variant" : "tone map", s.name, P, worst, 100.0 * below / (p.size() * 0.75), least); }
         // the masked corner is the scene colour untouched
         double worstMask = 0; for (UINT y = 0; y < 8; ++y) for (UINT x = kN - 8; x < kN; ++x) { const size_t i = ((size_t)y * kN + x) * 4; for (int k = 0; k < 3; ++k) worstMask = fmax(worstMask, fabs(w[i + k] - scene[i + k])); }
         if (variant == 0 && &s == &sets[0]) Check(worstMask == 0, "pixels with mask value 4 pass through untouched (difference %.1e)", worstMask);
@@ -294,6 +299,13 @@ static void PartShaders(Gpu& g, const std::string& blobs)
         Check(w2 < 3e-6, "colour tables, peak 5 x: inputs up to 1 come out as from the game's shader: largest difference %.1e", w2);
         Check(w3 < 3e-6 && over > 1000, "colour tables, peak 5 x: an input above 1 (%zu pixels) is the game's grading of the same colour brought to 'largest channel 1', times its level^(1/2.2): largest relative difference %.1e", over, w3);
         Check(w4 < 1e-6, "colour tables: alpha passes through (%.1e)", w4);
+        {   // values below 0 (a float target keeps them): the game's tables give black's colour for them, as for 0; so does the replacement
+            std::vector<float> neg = lin, zero = lin; std::mt19937 r2(5); for (size_t i = 0; i < lin.size(); ++i) if (i % 4 < 3 && r2() % 3 == 0) { neg[i] = -0.2f * lin[i] - 1e-4f; zero[i] = 0; }
+            Tex tNeg = MakeTex(g, kN, kN, DXGI_FORMAT_R32G32B32A32_FLOAT, neg.data(), kN * 16), tZero = MakeTex(g, kN, kN, DXGI_FORMAT_R32G32B32A32_FLOAT, zero.data(), kN * 16); ComPtr<ID3D11PixelShader> held = Replacement(g, 2, 5.0, 0.5, 1.0, true); if (!held) return;
+            ID3D11PixelShader* which[2] = { game[2].Get(), held.Get() };
+            for (int k = 0; k < 2; ++k) { ID3D11ShaderResourceView* sv[7] = { tNeg.srv.Get(), nullptr, nullptr, lutView[0].Get(), lutView[1].Get(), lutView[2].Get(), lutView[3].Get() }; Draw(g, which[k], outB, sv, 7, smp, 7, lutCb.Get(), 2); std::vector<double> a = Read(g, outB);
+                sv[0] = tZero.srv.Get(); Draw(g, which[k], outB, sv, 7, smp, 7, lutCb.Get(), 2); std::vector<double> b = Read(g, outB); double w = 0; size_t bad = 0; for (size_t i = 0; i < a.size(); ++i) { if (a[i] != a[i]) ++bad; else w = fmax(w, fabs(a[i] - b[i])); }
+                Check(w < 3e-6 && !bad, "colour tables, %s: a value below 0 gives what 0 gives (largest difference %.1e, %zu not a number)", k ? "replacement" : "the game's shader", w, bad); } }
         Check(w5 < 1e-5, "colour tables: interface white 300 nits over paper white 200 scales the scene by (200/300)^(1/2.2): largest miss %.1e", w5);
     } else {
         double w = 0; for (size_t i = 0; i < lw.size(); ++i) if (level[i / 4] <= 1) w = fmax(w, fabs(lw[i] - l1[i]));

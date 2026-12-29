@@ -29,7 +29,8 @@ if ($cut -lt 0) { throw 'rr_test.cpp has no main() at the start of a line' }
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $vs = & $vswhere -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1
 if (-not $vs) { throw 'Visual Studio C++ tools not found' }
-$dxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\dxc.exe" | Sort-Object FullName | Select-Object -Last 1
+. (Join-Path $here '..\..\..\devtools\find_sdk.ps1')
+$dxc = Find-SdkTool 'dxc.exe'
 if (-not $dxc) { throw 'dxc.exe not found in the Windows SDK' }
 # the stand-in is compiled against the other tree's rt_common.hlsli (the root signature and constants its passes use)
 & $dxc.FullName -nologo -T cs_6_5 -E post -O3 -Vn kHdrTestPostCs -I (Join-Path $rrRhi 'rt') -Fh (Join-Path $out 'hdr_test_post_cs.h') (Join-Path $here 'hdr_test.hlsl') | Out-Null

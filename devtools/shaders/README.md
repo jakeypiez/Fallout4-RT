@@ -11,8 +11,8 @@ the repository that git does not ignore.
 ## The package, in one go
 
 The renderer can use the game's shaders rebuilt as DXIL: `f4rhi_shaders.bin`, a file you make yourself from your own copy
-of the game. It is optional: without it the game's own shaders are used, and the water keeps the game's look ("Water
-waves" in Settings > Display does nothing then).
+of the game. It is optional: without it the game's own shaders are used, and the water keeps the game's look (the setting
+"Water waves" does nothing then).
 
 Needs:
 
@@ -36,14 +36,14 @@ beside `Fallout4.exe`, under that name.** Nothing has to be switched on. When it
 - What comes out: 2,013 shaders (512 vertex, 1,406 pixel, 95 compute), 6 of them water shaders with our edits. The 14 hull
   and domain shaders stay the game's own.
 - The same SDK gives the same file, byte for byte. With dxc 1.9.2602.17 (SDK 10.0.26100) the line of `package.py` says
-  `content 85eba709be41f5cc`, and that is the package version 1.2 was tested with. Another dxc may give other bytes; that has
+  `content 85eba709be41f5cc`, and that is the package version 1.2 was tested with. Version 1.3 needs no other. Another dxc may give other bytes; that has
   not been tried.
 - The package and the work folder are made from the game's data. Do not commit, upload or share them.
 
 What it runs, for doing it by hand (set `$env:F4SHADER_WORK` to the work folder first; without it the tools use
 `.local\shaders`): `extract.py --game <folder>`, `pipeline.py decompile`, `pipeline.py compile`, `fwd.py write --families Water`,
 `fwd.py compile`, `fwd.py static`, `package.py build --fwd fwd/dxil`. `--families Water` matters: `fwd.py` alone edits the effect
-shaders too (`docs\port\rt_forward.md`), and they are not in the package of version 1.2. `named.py` and `mv.py` have no part in it.
+shaders too (`docs\port\rt_forward.md`), and they are not in the package. `named.py` and `mv.py` have no part in it.
 
 Fallout Classic needs a second package: `docs\classic\BUILDING.md` on the classic branch.
 
@@ -96,8 +96,8 @@ values differ bit for bit.
 Named sources for the families later work edits: `named.py write`, `named.py check`, `named.py cases` (tables in
 `names\`, their sources in `docs\port\shader_names.md`).
 
-Needs: Python 3.10+, the Windows SDK (fxc.exe, dxc.exe with dxil.dll, d3dcompiler_47.dll), Visual Studio 2022
-build tools for the harness. Nothing is downloaded and no third-party code is used.
+Needs: Python 3.10+, the Windows SDK (fxc.exe, dxc.exe with dxil.dll, d3dcompiler_47.dll; found on any drive, or named with
+`F4_WINDOWS_SDK`), Visual Studio 2022 build tools for the harness. Nothing is downloaded and no third-party code is used.
 
 ## Files
 

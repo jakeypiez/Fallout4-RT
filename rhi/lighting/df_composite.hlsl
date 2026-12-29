@@ -1,7 +1,8 @@
 // Replacement for the pixel shaders of Fallout 4's deferred composite (family DFComposite, BSDFCompositeShader) that
 // add the environment (cube map) term: every id with technique bit 0x20 outside the decal ids (0x1000).
 // One source, one build per original shader; rhi/lighting/composite_variants.tsv lists the ids and their defines.
-// The composites without the cube map (plain, fog only, hair/skin tests, decals) need no replacement: they contain
+// The plain composites (0x8 and its kin, drawn first when screen reflections or wetness are on) are built as well since metal
+// is told apart (DC_PLAIN, metal.hlsli). The others without the cube map (fog only, decals) need no replacement: they contain
 // nothing that depends on the lighting model.
 //
 // Same signature as the originals (SV_Position in, SV_Target0 out) and a subset of their bindings.
@@ -17,6 +18,8 @@
 //   DC_NO_ALBEDO     albedo 0.5, alpha 0.5                                                             (0x4000)
 //   DC_EXTRA         second pair of light targets t11 (diffuse) and t12 (specular), the tiled lights  (0x10000)
 //   DC_ALPHA_ONE     alpha 1                                                                           (0x100000)
+//   DC_PLAIN         no environment term                                                               (without 0x20)
+//   DC_WET           skin (material id 5): only albedo times diffuse light, the rest comes with DC_SSS  (0x80)
 //
 // What the game computes (DF_MODEL 0), per pixel:
 //   colour = albedo * 3 * diffuse + specular + emissive                       (or the scene colour t10)
@@ -47,6 +50,10 @@
 #endif
 
 #include "ggx_brdf.hlsl"
+#include "metal.hlsli"
+#if DF_MODEL != 0
+cbuffer Tuning : register(b11) { float4 tuning[3]; }   // the module's own (N11_SetTuning): [1] metal.hlsli's knobs, [2].x 1: show how much metal every pixel is (tests)
+#endif
 
 #if defined(DC_SSR) || defined(DC_SSS)
 #define DC_SCENE 1              // the lit colour comes from t10
@@ -75,25 +82,30 @@ cbuffer PerTechnique : register(b0) { float4 c0[3]; }
 cbuffer PerTechnique : register(b0) { float4 c0[1]; }
 #endif
 
-#if !defined(DC_SCENE) && !defined(DC_NO_ALBEDO)
+#if (!defined(DC_SCENE) || DF_MODEL != 0) && !defined(DC_NO_ALBEDO)   // (the game binds it for every composite, whether its shader reads it or not)
+#define DC_ALBEDO 1
 Texture2D<float4> tAlbedo : register(t0);        // RT 26
 SamplerState s0 : register(s0);
 #endif
+#if !defined(DC_PLAIN) || DF_MODEL != 0
 Texture2D<float4> tNormal : register(t1);        // RT 27
+Texture2D<float4> tDepth : register(t7);
+SamplerState s1 : register(s1);
+SamplerState s7 : register(s7);
+#endif
+#if !defined(DC_PLAIN)
 Texture2D<float4> tEnvmap : register(t2);        // RT 29: y = (cube index + 1) / 255, z = sqrt(0.02 * envmap scale)
+TextureCubeArray<float4> tCubes : register(t8);
+SamplerState s2 : register(s2);
+SamplerState s8 : register(s8);
+#endif
 Texture2D<float4> tMaterial : register(t3);      // RT 30: x gloss, y specular strength, w material id / 255
 Texture2D<float4> tDiffuse : register(t5);       // RT 33: diffuse light / 3
-Texture2D<float4> tDepth : register(t7);
-TextureCubeArray<float4> tCubes : register(t8);
-SamplerState s1 : register(s1);
-SamplerState s2 : register(s2);
 SamplerState s3 : register(s3);
 SamplerState s5 : register(s5);
-SamplerState s7 : register(s7);
-SamplerState s8 : register(s8);
 #if defined(DC_LIGHT_SUM)
-Texture2D<float4> tSpecular : register(t4);      // RT 34
-Texture2D<float4> tEmissive : register(t6);      // RT 31
+Texture2D<float4> tEmissive : register(t4);      // RT 31
+Texture2D<float4> tSpecular : register(t6);      // RT 34
 SamplerState s4 : register(s4);
 SamplerState s6 : register(s6);
 #endif
@@ -124,6 +136,23 @@ SamplerState s15 : register(s15);
 
 bool IsMaterial(float w, float id) { return abs(w * 255.0 - id) < 0.25; }
 
+#if DF_MODEL != 0
+// How much more of the light a pixel reflects as metal than as what the lights took it for (reflectance 0.2 x strength): the ratio of the two lobes' albedos at this angle, 1 at the grazing end.
+float MetalReflects(MetalPixel metal, float4 material, float NV)
+{
+    GgxMaterial m = GgxMaterialFromGame(GameSpecularExponent(material.x), material.y);
+    m.f0 = lerp(m.f0, max(metal.f0, m.f0), metal.amount); m.f90 = GgxF90(m.f0);
+    return GgxAlbedo(m, saturate(NV));
+}
+float3 MetalGain(MetalPixel metal, float4 material, float NV)
+{
+    if (metal.amount <= 0.0) return 1.0;
+    float was = GgxAlbedo(GgxMaterialFromGame(GameSpecularExponent(material.x), material.y), saturate(NV));
+    return min(MetalReflects(metal, material, NV) / max(was, 1e-4), max(tuning[1].w, 1.0)) * lerp(1.0, metal.tint, metal.amount);
+}
+#endif
+
+#if !defined(DC_PLAIN)
 // The weight of the environment colour (before "times 3 * diffuse light").
 float EnvWeight(float4 material, float scale, float NV)
 {
@@ -145,6 +174,15 @@ float EnvWeight(float4 material, float scale, float NV)
     return w;
 #endif
 }
+#if DF_MODEL != 0
+float3 MetalEnvWeight(MetalPixel metal, float4 material, float scale, float NV)   // of a pixel that is metal: what it mirrors has its colour
+{
+    float was = GgxAlbedo(GgxMaterialFromGame(GameSpecularExponent(material.x), material.y), saturate(NV));
+    float w = min(scale, GGX_ENV_SCALE_MAX) * MetalReflects(metal, material, NV) / (GGX_ENV_UNCOUPLE ? max(1.0 - was, 0.25) : 1.0);
+    return w * lerp(1.0, metal.tint, metal.amount);
+}
+#endif
+#endif
 
 #if defined(DC_FOG)
 // The game's fog, blended over `lit`. P = view-space position.
@@ -221,6 +259,7 @@ float4 main(float4 svPosition : SV_Position
 #endif
     diffuse *= 3.0;
 
+#if !defined(DC_PLAIN) || DF_MODEL != 0
     // view-space position from the split depth range (first person 0..0.01, world 0.01..1)
     float depth = tDepth.SampleLevel(s7, uv, 0).x;
     bool firstPerson = depth <= 0.01;
@@ -237,12 +276,15 @@ float4 main(float4 svPosition : SV_Position
     if (firstPerson) { ndc.z = depth * 100.0; m0 = c12[24]; m1 = c12[25]; m2 = c12[26]; m3 = c12[27]; }
     else { ndc.z = depth * 1.01 - 0.01; m0 = c12[20]; m1 = c12[21]; m2 = c12[22]; m3 = c12[23]; }
     float3 P = float3(dot(m0, ndc), dot(m1, ndc), dot(m2, ndc)) / dot(m3, ndc);
+    float NV = 1.0;
+#endif
 
+#if !defined(DC_PLAIN)
     // environment: the cube map of the pixel's reflection probe, blurrier with lower gloss and with distance
     float4 envmap = tEnvmap.SampleLevel(s2, uv, 0);
     float scale = envmap.z * envmap.z * 50.0;
     float3 env = 0.0;
-    float NV = 1.0;
+#endif
 #if DF_MODEL != 0
     {
         float2 e0 = tNormal.SampleLevel(s1, uv, 0).xy * 4.0 - 2.0;
@@ -250,6 +292,15 @@ float4 main(float4 svPosition : SV_Position
         NV = dot(float3(e0 * sqrt(1.0 - f0 * 0.25), f0 * 0.5 - 1.0), normalize(-P));
     }
 #endif
+#if DF_MODEL != 0 && defined(DC_ALBEDO)
+    float4 albedo = tAlbedo.SampleLevel(s0, uv, 0);
+    MetalPixel metal = MetalOf(albedo, material.y, tuning[1]);
+    albedo.xyz *= MetalKept(metal, tuning[1]);
+    if (MetalMark(albedo.w) >= 0.0) albedo.w = 0.0;      // the mark has done its work: metal has no light from behind
+#elif defined(DC_ALBEDO)
+    float4 albedo = tAlbedo.SampleLevel(s0, uv, 0);
+#endif
+#if !defined(DC_PLAIN)
     if (envmap.y > 0.5 / 255.0)
     {
         float2 e = tNormal.SampleLevel(s1, uv, 0).xy * 4.0 - 2.0;
@@ -274,7 +325,12 @@ float4 main(float4 svPosition : SV_Position
         env = lerp(env, hit.xyz * c0[1].x, min(hit.w * c0[2].z, 1.0));
     }
 #endif
-    float3 reflection = env * EnvWeight(material, scale, NV) * diffuse;
+    float3 envWeight = EnvWeight(material, scale, NV);
+#if DF_MODEL != 0 && defined(DC_ALBEDO)
+    if (metal.amount > 0.0) envWeight = MetalEnvWeight(metal, material, scale, NV);
+#endif
+    float3 reflection = env * envWeight * diffuse;
+#endif
 
 #if defined(DC_FOG)
     if (IsMaterial(material.w, 2.0) || IsMaterial(material.w, 3.0))
@@ -289,9 +345,16 @@ float4 main(float4 svPosition : SV_Position
 
     float alpha = 1.0;
 #if defined(DC_LIGHT_SUM)
-    float3 added = tSpecular.Sample(s4, uv).xyz + tEmissive.SampleLevel(s6, uv, 0).xyz;
+    float3 shine = tSpecular.SampleLevel(s6, uv, 0).xyz;
 #if defined(DC_EXTRA)
-    added += tSpecular2.SampleLevel(s12, uv, 0).xyz;
+    shine += tSpecular2.SampleLevel(s12, uv, 0).xyz;
+#endif
+#if DF_MODEL != 0 && defined(DC_ALBEDO)
+    shine *= MetalGain(metal, material, NV);
+#endif
+    float3 added = tEmissive.Sample(s4, uv).xyz + shine;
+#if defined(DC_WET)
+    if (IsMaterial(material.w, 5.0)) added = 0.0;
 #endif
 #endif
 #if defined(DC_SCENE)
@@ -303,19 +366,23 @@ float4 main(float4 svPosition : SV_Position
     float3 lit = diffuse * 0.5 + added;
     alpha = 0.5;
 #else
-    float4 albedo = tAlbedo.SampleLevel(s0, uv, 0);
     float3 lit = diffuse * albedo.xyz + added;
     alpha = albedo.w;
 #endif
 #if defined(DC_ALPHA_ONE)
     alpha = 1.0;
 #endif
+#if !defined(DC_PLAIN)
     lit += reflection;
+#endif
 #if defined(DC_AO)
     lit *= tOcclusion.Sample(s9, uv).x;
 #endif
 #if defined(DC_FOG)
     lit = Fog(lit, P);
+#endif
+#if DF_MODEL != 0 && defined(DC_ALBEDO)
+    if (tuning[2].x > 0.0) lit = float3(metal.amount, metal.amount > 0.0 ? metal.amount * metal.tint.y : 0.02, metal.amount > 0.0 ? metal.amount * metal.tint.z : 0.05);
 #endif
     return float4(lit, alpha);
 }

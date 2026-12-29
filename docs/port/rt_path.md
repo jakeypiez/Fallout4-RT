@@ -24,7 +24,8 @@ count for it (Russian roulette), so the mean stays right. A ray that leaves the 
 light does not depend on what the camera sees and follows a lamp switched on or off at once, but for the averaging of
 rare samples (section 3).
 
-Two other menu rows meet it. "Reflections" on Lite keeps its cheap profile, one ray per 4 x 4 pixels on metal only. The indoor
+Two other menu rows meet it. "Reflections" on Lite keeps its cheap profile, one ray per 4 x 4 pixels on metal only. On Metal
+(`F4RHI_RTREFLECT=metal`, since the merge of upstream 1.3) it is widened to all glossy surfaces, as with On. The indoor
 light bounces (`F4RHI_GI_INDOORS`) and the radiance cache have no effect while path tracing is on: the bounces are traced.
 
 ## 2. What it is not

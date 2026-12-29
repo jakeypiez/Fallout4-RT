@@ -8,7 +8,7 @@
 # dxc (shader model 6), both the GGX build and the parity build; 3 write ggx_composite_shaders.h, the table
 # "hash of an original shader -> replacement bytecode" (same layout as ggx_shaders.h); 4 build composite_test.exe;
 # 5 run it.
-param([string]$Game = 'C:\FO4 1_10_163_0', [switch]$NoRun)
+param([string]$Game = 'C:\FO4 1_10_163_0', [switch]$NoRun, [string]$Older = '')   # -Older: a folder with an earlier df_composite.hlsl: pixels that are not metal must come out as it draws them
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $lighting = Split-Path -Parent $here
@@ -29,8 +29,9 @@ if (-not (Test-Path (Join-Path $bytecode 'manifest.tsv'))) {
 }
 
 # 2. fxc and dxc
-$fxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\fxc.exe" | Sort-Object FullName | Select-Object -Last 1
-$dxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\dxc.exe" | Sort-Object FullName | Select-Object -Last 1
+. (Join-Path $here '..\..\..\devtools\find_sdk.ps1')
+$fxc = Find-SdkTool 'fxc.exe'
+$dxc = Find-SdkTool 'dxc.exe'
 if (-not $fxc -or -not $dxc) { throw 'fxc.exe or dxc.exe not found in the Windows SDK' }
 $manifest = @{}
 foreach ($line in Get-Content (Join-Path $bytecode 'manifest.tsv')) { $f = $line -split "`t"; $manifest["$($f[0])|$($f[1])|$($f[2])"] = $f[5] }
@@ -94,6 +95,6 @@ if ($LASTEXITCODE) { throw "test program build failed ($LASTEXITCODE)" }
 
 # 5. run
 if (-not $NoRun) {
-    & (Join-Path $out 'composite_test.exe') $lighting $bytecode $out
+    if ($Older) { & (Join-Path $out 'composite_test.exe') $lighting $bytecode $out $Older } else { & (Join-Path $out 'composite_test.exe') $lighting $bytecode $out }
     if ($LASTEXITCODE) { throw "composite_test reported failures ($LASTEXITCODE); see $(Join-Path $out 'composite_report.txt')" }
 }

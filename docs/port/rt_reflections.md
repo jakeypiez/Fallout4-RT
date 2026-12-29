@@ -2,7 +2,8 @@
 
 Written 2026-12-24 on branch `w3-refl` (worktree `<worktrees>\refl`, from `266a88cc`). Marks: **M** measured here
 (offline, RTX 5090, `rhi\rt\test\build_refl.ps1 -Run`), **S** read from the source or the earlier documents,
-**I** inferred. **Nothing in this document has been run in the game**; section 7 is what to run, not what was seen.
+**I** inferred. Sections 1 to 7 were written before anything was run in the game. **What is used today is section 9**
+(`F4RHI_RTREFLECT=metal`, 2026-12-28): metal alone, a ray for one of its pixels in four, handed raw to Ray Reconstruction.
 
 Since 2026-12-29 path tracing (`F4RHI_RTQUALITY=path`, `rt_path.md`) runs this pass at one ray a pixel, and rare bright
 samples are averaged apart (`F4RHI_RTREFLECT_RARE`, `rt_path.md` section 3). That was run in the game.
@@ -128,7 +129,10 @@ Coverage rises from 0 to 1 over 0.1 of gloss above the threshold, so the hand-ov
 
 | switch | default | what |
 |---|---|---|
-| `F4RHI_RTREFLECT` | 0 | 1: on; `lite`: the cheap profile of section 8 (other defaults for the switches below, nothing else) |
+| `F4RHI_RTREFLECT` | 0 | 1: on; `lite`: the cheap profile of section 8 (other defaults for the switches below, nothing else); `metal`: section 9 |
+| `F4RHI_RTREFLECT_RAYS` | 1 | with `metal` under Ray Reconstruction, live: 1 a ray for every pixel, 2 / 4 one pixel in 2 / 4 (section 9) |
+| `F4RHI_RTREFLECT_LIMIT` | 2 with `_RAYS=4`, else 0 | a ray is at most so many times as bright as the brightest traced pixel around it; 0: no limit |
+| `F4RHI_RTREFLECT_HIT` | 1 | 0: Ray Reconstruction is not told how far the rays went (tests) |
 | `F4RHI_RTREFLECT_GLOSS` | 0.3 | gloss below which a surface is left to the game (0.7: polished surfaces only) |
 | `F4RHI_RTREFLECT_RES` | 2 (lite 4) | 2: one ray per 2 x 2 rendered pixels; 1: one a pixel; 4: one per 4 x 4 |
 | `F4RHI_RTREFLECT_MISSKEEP` | 0 (lite 1) | 1: a ray that meets nothing in reach, in a direction the picture does not show, leaves the game's cube-map term its share |
@@ -279,6 +283,8 @@ and up, cube map or not, which changes the look of surfaces the game leaves matt
 | a ray that lands in the reflecting surface's own plane (bump-mapped normals) | counts as one that met nothing | as any hit | with `_MISSKEEP` | `trace` (`self`) |
 
 ### 8.1 Where it sits under Ray Reconstruction
+
+(For `lite`. The metal profile decided the other way and supplies the hit distance: section 9.)
 
 The term is added to the specular light target (34) during the deferred lights, so it is in the composed picture
 before RR sees it. Decision: **the pass filters its own term and RR gets a settled one** (`F4RHI_RTREFLECT_RRRAW=0`).
@@ -655,3 +661,59 @@ Not tried:
   lobe, or do not trace chipped-paint materials at all (the game's own cube map has no such pattern).
 - Hits the camera does not see lit without a stochastic shadow ray (ambient and indirect light only, or the cube map).
 - One ray a pixel (`_RES=1`) with the switches above; a launch was stopped when the pass was shelved.
+
+## 9. Metal, raw rays to Ray Reconstruction (`F4RHI_RTREFLECT=metal`; 2026-12-28)
+
+In the game, 3840 x 2160, HDR, DLSS balanced (2227 x 1255 rendered), Ray Reconstruction, every play feature on, RTX 5090.
+
+**Which surfaces.** Those whose material is metal (`materials.md`), as whole parts: gloss and strength are taken from the metal around a pixel, not
+from the pixel, so chipped paint no longer switches the reflection on and off chip by chip (the static pattern of 8.4). Everything else keeps the game's cube map.
+
+**Why `lite` speckled.** One ray stood for 4 x 4 rendered pixels, 175 thousand for 2.8 million, and the pass filtered them itself. What was left were soft spots
+four pixels wide and more. Ray Reconstruction takes a spot of that size for detail of the surface and keeps it: strings of
+blinking dots along every groove and edge. Section 8.1's measurement had said so (noise shared by 4 x 4 pixels: 8.2 grey levels of flicker, by one pixel: 0.05); the conclusion drawn from it, "so filter
+first", was the wrong one of two.
+
+**Now.** One ray for one pixel of metal in four (or two, or for every one), no filter and no history of its own. The model gets the raw rays in the picture and, as a texture of its own, how far
+each went (`Reflections::HitDistance`: 0 no ray, 65504 it met nothing) with the two matrices it needs to follow what is seen
+*in* a surface as the view moves (`RrCollect`, `RrNative` in `f4rhi.cpp`).
+
+**How many rays** (`F4RHI_RTREFLECT_RAYS` = 1 for every pixel, the default since 28 Dec 2026, 2 or 4; live; the menu's "Metal reflection rays"). One pixel of each 2 x 1 or 2 x 2 block is traced, drawn afresh every frame; it shows its ray times
+the block's size and the others show nothing. That is right on average and no two pixels ever share a ray. (A ray shared by 2 x 2 pixels was tried as well: white dots on the ceiling.) The
+trace is dispatched a thread a block, so that the card's waves are full; a thread a pixel saved next to nothing.
+One pixel in 8 was tried and dropped: it speckles visibly.
+
+**The limit** (`F4RHI_RTREFLECT_LIMIT`). A ray that comes back from right beside a lamp can be far brighter than its neighbours and shows as a white speck for a frame. With one ray in four
+pixels it is held to twice the brightest traced neighbour. With more rays the limit brings nothing and takes 3 to 5 % of the light, so it is off.
+
+Mass Fusion's lobby, two launches; flicker: mean change from one frame to the next, % of the picture's range, standing at the wall trim; specks: single bright
+dots that last one frame, a frame, while the view turns:
+
+| | frame time | trace pass | flicker | specks |
+|---|---|---|---|---|
+| no reflections | 7.77 ms | - | 0.020 | 0.5 |
+| `lite`'s arrangement on metal (4 x 4, own filter) | - | 0.17 ms | 0.192 | 1.1 |
+| every pixel | +1.06 ms | 0.87 to 1.0 ms | 0.004 | 0.2 to 0.5 |
+| 1 in 2 | +0.74 ms | 0.50 to 0.58 ms | 0.004 | 0.8 |
+| 1 in 4 with the limit | +0.55 ms | 0.32 to 0.36 ms | 0.010 | 1.0 |
+| 1 in 4 without it | +0.55 ms | 0.32 to 0.36 ms | 0.030 | 1.0 |
+
+By eye, in motion: every pixel clean; 1 in 4 slight specks when looking around, steadier with the limit; 1 in 8 speckled. A walk through Boston at DLSS quality with 1 in 4 and the limit: average 7.94 ms,
+slowest hundredth 10.1 ms. That became the default.
+
+**Every pixel after all** (28 Dec 2026, DLSS quality with frame generation). In play 1 in 4 left fine dark grain on all metal, plainest on the canopies of the Mass Fusion building over
+burning barrels: single pixels without the reflection, others every frame, on the smooth paint and not on the rust beside it. With a ray for every pixel it was gone. The trace took 0.15 ms with
+1 in 4 and 0.34 to 0.53 ms with every pixel in that street. Contact shadows had been suspected first; switching them off changed nothing.
+Tried and dropped (2489ba38, undone): every pixel starting from the mean of the rays around it (5 x 5 pixels), the traced one adding what its own ray says beyond that. By eye as grainy as before, and
+the wider search cost about 0.15 ms more in the resolve: 0.48 ms for trace and resolve together against 0.52 with every pixel.
+
+**Cost elsewhere** (every pixel / 1 in 4): ArcJet +0.89 / +0.44 ms, the Red Rocket station outdoors +0.27 / +0.24 ms. It follows how much metal is in view: sky, road and plants get no ray.
+Textures: 206 MB (4 x 4 with its own filter: 99 MB).
+
+**Without Ray Reconstruction** the pass falls back to one ray for 4 x 4 pixels and its own filter, which speckles; `_RAYS` does nothing then.
+
+**Where a hit's light comes from** is as in section 8: last frame's picture where it shows the point, otherwise lit by the pass (ambient, sun and one lamp, one colour a texture).
+Not done: textures at the rendered size in place of the output's (about a third of the 206 MB); texture detail on hits outside the picture.
+
+**Not run yet on this state:** `rt_test`, `refl_test`, `rr_test` and `lights_test` since the raw rays, `_RAYS` and the limit were added. Run
+since: options, metal rules, composite, GGX (all passed, before 1 in 4 became the default). A check of the three ray counts (same light on average, a distance for every reflecting pixel) is written and not built.

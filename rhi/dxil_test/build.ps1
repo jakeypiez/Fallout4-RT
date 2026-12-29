@@ -3,7 +3,8 @@
 param([string]$Out = (Join-Path (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path))) '.local\dxil_test'))
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
-$kit = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\dxc.exe" | Sort-Object FullName | Select-Object -Last 1
+. (Join-Path $here '..\..\devtools\find_sdk.ps1')
+$kit = Find-SdkTool 'dxc.exe'
 if (-not $kit) { throw 'dxc.exe not found in the Windows SDK' }
 $dxc = $kit.FullName; $fxc = Join-Path $kit.DirectoryName 'fxc.exe'
 New-Item -ItemType Directory -Force $Out, (Join-Path $Out 'od'), (Join-Path $Out 'o3') | Out-Null

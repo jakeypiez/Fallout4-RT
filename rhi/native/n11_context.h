@@ -23,6 +23,10 @@ const UINT kRootCbMask = 0x3e07; enum { kRootCbBase = 15, kRootCbPerStage = 8, k
 // With replacement shaders that ask for them (n11_dxil.h: ShaderTable::kFlagExtra; Device::extras) three more root
 // parameters follow, pixel stage, register space 1: t0 (an acceleration structure), t1 (a buffer), b0 (constants). 6 more words.
 enum { kRootExtra = kRootGraphicsParams, kRootExtraCount = 3 };
+// ... and, when the package has shaders that can be cut open (extra bit 3: b1 of space 1; docs\classic), one more: the cut's constants.
+inline std::atomic<void (*)(unsigned, unsigned)> g_cutDirect{ nullptr };   // test ("classic objstat"): hears of draws into the world's picture that are not packets
+enum { kRootCut = kRootExtra + kRootExtraCount, kRootTint = kRootCut + 1, kRootObj = kRootTint + 1 };   // kRootObj: b3 of space 1, one number: what the placed object does whose triangles are drawn (cut.hlsli, flag 256; Context::ObjPieces)
+// kRootTint: b2 of space 1, the lit parts of a mesh (rhi\classic\tint.hlsli); set for the draws that have it, and read by no other
 inline UINT RootCbSlot(UINT reg) { return reg < 3 ? reg : reg - 6; }   // b0-b2, b9-b13 -> 0-7
 const D3D12_RESOURCE_STATES kUnknownState = (D3D12_RESOURCE_STATES)0x7fffffff;
 const D3D12_RESOURCE_STATES kShaderRead = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
@@ -103,7 +107,7 @@ struct Context final : ID3D11DeviceContext {
     struct StageState { ShaderCore* shader = nullptr; IUnknown* shaderObject = nullptr; void (*unpinShader)(IUnknown*) = nullptr; Buffer* cb[kCbSlots] = {}; ShaderResourceView* srv[kSrvSlots] = {}; SamplerState* sampler[kSamplerSlots] = {};
                         bool dirtyCb = true, dirtySrv = true, dirtySampler = true;   // dirtyCb: the command list has no constant buffers of this stage (a new list, a new root signature)
                         D3D12_GPU_VIRTUAL_ADDRESS cbAddr[kCbSlots] = {};             // the address the command list has for each register (~0: none)
-                        UINT64 cbTableGpu = 0, samplerTableGpu = 0; };               // the constant-buffer table and the sampler table last set for this stage (read when packets go to worker threads)
+                        UINT64 cbTableGpu = 0, samplerTableGpu = 0, srvTableGpu = 0; };               // the constant-buffer table and the sampler table last set for this stage (read when packets go to worker threads)
     StageState stage[kStages];
     UnorderedAccessView* csUav[kUavSlots] = {}; bool dirtyUav = true;
     UnorderedAccessView* omUav[kUavSlots] = {}; UINT omUavCount = 0; bool dirtyOmUav = true;   // the output merger's unordered-access views (slot = the pixel shader's u register)
@@ -116,7 +120,7 @@ struct Context final : ID3D11DeviceContext {
     D3D11_VIEWPORT viewports[4] = {}; UINT viewportCount = 0; D3D11_RECT scissors[4] = {}; UINT scissorCount = 0;
     // ---- what has to be sent again before the next draw ----
     bool dirtyTargets = true, dirtyPipeline = true, dirtyVb = true, dirtyIb = true, dirtyTopology = true, dirtyViewport = true, dirtyScissor = true, dirtyBlendFactor = true, dirtyStencilRef = true, dirtyStates = true;
-    ID3D12PipelineState* currentPso = nullptr; bool computeRootSet = false, graphicsRootSet = false; UINT extraSeen = 0;   // extraSeen: the value of Device::extraGen the open list's space-1 parameters were set from (0: not set)
+    ID3D12PipelineState* currentPso = nullptr; bool computeRootSet = false, graphicsRootSet = false; UINT extraSeen = 0; D3D12_GPU_VIRTUAL_ADDRESS cutSeen = 0, cutCaptured = 0, tintHere = 0; UINT drawStart = 0; /* tintHere: kRootTint of the open draw, 0: none; drawStart: its first index */   // cutSeen: the address kRootCut has in the open list (0: not set). extraSeen: the value of Device::extraGen the open list's space-1 parameters were set from (0: not set)
     // What this context looked up lately, found again without the device's locks: pipelines by key hash, sampler tables by
     // the hash of their samplers (valid for one sampler heap, Device::samplerGen).
     struct PsoSlot { UINT64 hash; ID3D12PipelineState* pso; }; struct SamplerSlot { UINT64 hash, gpu; UINT gen; };
@@ -163,6 +167,7 @@ struct Context final : ID3D11DeviceContext {
         D3D12_GPU_VIRTUAL_ADDRESS cb[2][kRootCbPerStage]; UINT cbRoot[2]; UINT64 cbTable[2], samplerTable[2];
         D3D12_VERTEX_BUFFER_VIEW vbv[kVbSlots]; UINT vbCount; D3D12_INDEX_BUFFER_VIEW ibv;
         UINT srvCount[2]; ShaderResourceView* srv[2][kSrvSlots];
+        D3D12_GPU_VIRTUAL_ADDRESS cut = 0;                  // Device::cut: what kRootCut had when the chunk was started
         D3D12_GPU_VIRTUAL_ADDRESS extra[kRootExtraCount];   // Device::extras: the space-1 parameters as they stood when the chunk was started
     };
     enum { kGeoChunkWords = 8192, kGeoMaxWorkers = 16 };
@@ -178,7 +183,7 @@ struct Context final : ID3D11DeviceContext {
         std::mutex lock; std::condition_variable wake; std::deque<GeoChunk*> queue; std::atomic<int> queued{ 0 }, outstanding{ 0 }, sleepers{ 0 }, spinning{ 0 }; std::atomic<UINT> active{ 0 }; bool stop = false;   // stop (under lock): the threads end
         std::vector<std::thread> threads; GeoRecorder recorders[kGeoMaxWorkers + 1];   // the last one: this context's own thread, which records what the workers have not taken when it has to wait for them
     };
-    struct GeoCap { GeoChunk* chunk = nullptr; UINT64* w = nullptr; UINT64* end = nullptr; UINT packets = 0; UINT64 samplerTable[2] = {}; UINT samplerGen = 0; } cap;
+    struct GeoCap { GeoChunk* chunk = nullptr; UINT64* w = nullptr; UINT64* end = nullptr; UINT packets = 0; UINT64 samplerTable[2] = {}; UINT samplerGen = 0, obj = 0; } cap;   // obj: what kRootObj has where the chunk is written now
     UINT geoWorkers = 0, geoSplit = 192, geoMinRun = 128, geoChunkPackets = 256; bool geoInit = false, geoOpen = false;   // geoOpen: segments or chunks wait for the next submit
     // How long the last run with the same shaders and targets was: a run expected to have geoMinRun packets or more goes to
     // the worker threads from its first packet, any other from packet geoSplit + 1 on (a list of its own costs more than
@@ -231,6 +236,7 @@ struct Context final : ID3D11DeviceContext {
     }
     void EndParts()   // before a list is closed: the occlusion queries that are open
     {
+        if (!maskItems.empty()) MaskReplay();
         if (prof) ProfListEnd();
         for (Query* q : openQueries) {   // the next list counts on in another slot (Open)
             if (q->pred.res && !q->predParts.res) {   // a predicate open across a submit: from now on each part's answer is also kept in GPU memory
@@ -272,14 +278,31 @@ struct Context final : ID3D11DeviceContext {
     unsigned char* Rename(Buffer* b);                  // new contents for a renamed buffer; returns the memory
     void BufferChanged(Buffer* b);
     // ---- draws ---------------------------------------------------------------------------------------------------------
+    // What is cut open by placed objects (N11_SetObjects): a mesh is drawn in pieces, each a stretch of triangles whose objects do the same. objSeen: what kRootObj
+    // has in the open list. objPieces: of the packet or call at hand; first: indices from the draw's own first one.
+    struct ObjPiece { UINT draw, first, count, state; }; std::vector<ObjPiece> objPieces; UINT objSeen = 0;
+    bool ObjOn() const { return dev->objOn.load(std::memory_order_relaxed) && !deferred && CutHere(); }
+    void ObjState(UINT state, ID3D12GraphicsCommandList* list) { if (state != objSeen) { list->SetGraphicsRoot32BitConstant(kRootObj, state, 0); objSeen = state; } }
+    bool ObjPieces(const F4GeoDraw* p, bool indexed, UINT draws, const UINT* starts, const UINT* counts, const void* b2, UINT b2Bytes, UINT* state); bool ObjDirect(bool indexed, UINT count, UINT start, INT base);
+    D3D12_GPU_VIRTUAL_ADDRESS ObjConstants(const void* b2, UINT bytes, UINT first);
+    bool TintDraw(UINT start, ID3D12GraphicsCommandList* list); void TintPacket(const F4GeoDraw& p, ID3D12GraphicsCommandList* list);
+    // N11_SetMask: the draw just made, once more into Device::maskView if it is a mesh of somebody who gets an outline. Kept (MaskDraw) and made
+    // together when the targets of the world's g-buffer are left or the list ends (MaskReplay): a change of targets round each of them cost 0.01 ms.
+    struct MaskItem { ID3D12PipelineState* pso; D3D12_GPU_VIRTUAL_ADDRESS cb[2][kRootCbPerStage]; UINT cbRoot[2]; UINT64 cbTable[2], srvTable[2], samplerTable[2]; D3D12_VERTEX_BUFFER_VIEW vb[kVbSlots]; UINT vbCount, topology, count, start, ref, samplerGen; INT base; D3D12_INDEX_BUFFER_VIEW ib; D3D12_VIEWPORT place; };
+    std::vector<MaskItem> maskItems; UINT64 maskRec = 0; void MaskDraw(UINT count, UINT start, INT base, const void* bones, const void* world); void MaskReplay();
     bool PrepareDraw(bool indexed, bool packets = false);   // packets: for a run of draw packets (n11_geo.h), which finds its own pipelines and counts its own draws
     void EmitVertexBuffers(ID3D12GraphicsCommandList* list); void EmitDynamicState(ID3D12GraphicsCommandList* list);
     void BindTargets();
-    ID3D12PipelineState* Pipeline();
+    ID3D12PipelineState* Pipeline(bool mask = false); ID3D12PipelineState* MakePipeline(bool mask);
     void BindStage(Stage s, UINT rootBase);
     void BindCbTable(Stage s, UINT rootBase);
     void BindTables(Stage s, UINT rootBase);
     bool HazardWithOutputs(const ShaderResourceView* v) const; bool WrittenByDispatch(const ShaderResourceView* v) const;
+    bool person = false;   // the mesh of the draw being prepared has no bones and hangs on somebody (N11_SetPersons)
+    UINT personState = 0; UINT PersonOf(const F4GeoDraw* p, bool* is);   // of somebody: known, and how much of them is gone (cut.hlsli, F4OBJ_STATE); 0: the map of heights answers
+    void Person(const F4GeoDraw* p);
+    D3D12_GPU_VIRTUAL_ADDRESS CutAddress() const { return CutHere() ? dev->cutAddress.load(std::memory_order_relaxed) + (person || (stage[kVS].shader && stage[kVS].shader->skinned) ? dev->cutSkinned : 0) : dev->zeros.gpu; }   // what kRootCut has to be for the next draw
+    bool CutHere() const { return dsv && dev->cutAddress.load(std::memory_order_relaxed) && dsv->core == dev->cutDepth.load(std::memory_order_relaxed); }   // the open draw is part of the picture something is cut open in
     void PrepareCompute();
     void OutputUavStates(); void BindOutputUavs();     // the pixel shader's unordered-access views
     bool Promote(Buffer* b);                           // a constant buffer kept in upload memory becomes a buffer in GPU memory, so that the GPU can write it
@@ -313,7 +336,26 @@ struct Context final : ID3D11DeviceContext {
 
     // ---- bindings ----------------------------------------------------------------------------------------------------------
     void SetCbs(Stage s, UINT start, UINT n, ID3D11Buffer* const* b) { for (UINT i = 0; i < n && start + i < kCbSlots; ++i) { Buffer* v = b ? static_cast<Buffer*>(b[i]) : nullptr; if (stage[s].cb[start + i] != v) Assign(stage[s].cb[start + i], v); } }   // a draw compares addresses: nothing to mark
-    void SetSrvs(Stage s, UINT start, UINT n, ID3D11ShaderResourceView* const* v) { for (UINT i = 0; i < n && start + i < kSrvSlots; ++i) { auto* x = v ? static_cast<ShaderResourceView*>(v[i]) : nullptr; if (x && s != kCS && HazardWithOutputs(x)) x = nullptr;   /* Direct3D 11 binds nothing when the resource is a bound output */ if (stage[s].srv[start + i] != x) { Assign(stage[s].srv[start + i], x); stage[s].dirtySrv = true; } } }
+    // Stand-ins (N11_StandIns): while set, a view named `was` is taken as `now` wherever it is bound or cleared, and what is bound already is exchanged. For a stretch of
+    // the frame in which the game's own calls must meet another texture than the one they name (F4RHI_DLSS_HDR: its two 11-bit colour targets, 16 bits deep). Views only:
+    // copies between resources are as they are named.
+    struct StandIn { IUnknown *was, *now; } standIn[8] = {}; UINT standIns = 0;
+    template <class V> V* Stand(V* v) const { if (standIns && v) for (UINT i = 0; i < standIns; ++i) if (static_cast<IUnknown*>(v) == standIn[i].was) return static_cast<V*>(standIn[i].now); return v; }
+    void StandExchange(bool back)   // the bound views: each `was` for its `now`, or the other way round
+    {
+        const auto to = [&](IUnknown* v) -> IUnknown* { if (v) for (UINT i = 0; i < standIns; ++i) if (v == (back ? standIn[i].now : standIn[i].was)) return back ? standIn[i].was : standIn[i].now; return nullptr; };
+        for (auto& st : stage) for (auto& x : st.srv) if (IUnknown* n = to(x)) { Assign(x, static_cast<ShaderResourceView*>(n)); st.dirtySrv = true; }
+        for (auto& x : rtv) if (IUnknown* n = to(x)) { Assign(x, static_cast<RenderTargetView*>(n)); dirtyTargets = dirtyPipeline = true; }
+        for (auto& x : csUav) if (IUnknown* n = to(x)) { Assign(x, static_cast<UnorderedAccessView*>(n)); dirtyUav = true; }
+        for (auto& x : omUav) if (IUnknown* n = to(x)) { Assign(x, static_cast<UnorderedAccessView*>(n)); dirtyOmUav = true; }
+    }
+    void SetStandIns(UINT n, IUnknown* const* was, IUnknown* const* now)   // each pair of one kind of view; n 0: none. The caller keeps them alive
+    {
+        if (geo.capturing) GeoInterrupt(); if (standIns) { StandExchange(true); standIns = 0; }
+        for (UINT i = 0; i < n && standIns < 8; ++i) if (was[i] && now[i]) standIn[standIns++] = { was[i], now[i] };
+        if (standIns) StandExchange(false);
+    }
+    void SetSrvs(Stage s, UINT start, UINT n, ID3D11ShaderResourceView* const* v) { for (UINT i = 0; i < n && start + i < kSrvSlots; ++i) { auto* x = v ? Stand(static_cast<ShaderResourceView*>(v[i])) : nullptr; if (x && s != kCS && HazardWithOutputs(x)) x = nullptr;   /* Direct3D 11 binds nothing when the resource is a bound output */ if (stage[s].srv[start + i] != x) { Assign(stage[s].srv[start + i], x); stage[s].dirtySrv = true; } } }
     void SetSamplers(Stage s, UINT start, UINT n, ID3D11SamplerState* const* v) { for (UINT i = 0; i < n && start + i < kSamplerSlots; ++i) { auto* x = v ? static_cast<SamplerState*>(v[i]) : nullptr; if (stage[s].sampler[start + i] != x) { stage[s].sampler[start + i] = x; stage[s].dirtySampler = true; } } }
     static void DropShader(StageState& st) { if (st.shaderObject) st.unpinShader(st.shaderObject); st.shaderObject = nullptr; st.unpinShader = nullptr; }
     // (constant buffers need no mark here: a draw compares, for each register the new shader uses, the address the list has)
@@ -374,7 +416,7 @@ struct Context final : ID3D11DeviceContext {
 
     void SetCounter(UnorderedAccessView* u, UINT value);   // the hidden count of an append / consume / counter view
     void STDMETHODCALLTYPE CSSetUnorderedAccessViews(UINT start, UINT n, ID3D11UnorderedAccessView* const* v, const UINT* counts) override
-    { for (UINT i = 0; i < n && start + i < kUavSlots; ++i) { auto* x = v ? static_cast<UnorderedAccessView*>(v[i]) : nullptr; if (csUav[start + i] != x) { Assign(csUav[start + i], x); dirtyUav = true; } if (x && counts && counts[i] != ~0u) SetCounter(x, counts[i]); } }
+    { for (UINT i = 0; i < n && start + i < kUavSlots; ++i) { auto* x = v ? Stand(static_cast<UnorderedAccessView*>(v[i])) : nullptr; if (csUav[start + i] != x) { Assign(csUav[start + i], x); dirtyUav = true; } if (x && counts && counts[i] != ~0u) SetCounter(x, counts[i]); } }
     void STDMETHODCALLTYPE CSGetUnorderedAccessViews(UINT start, UINT n, ID3D11UnorderedAccessView** o) override { for (UINT i = 0; i < n; ++i) { o[i] = start + i < kUavSlots ? csUav[start + i] : nullptr; if (o[i]) o[i]->AddRef(); } }
 
     void STDMETHODCALLTYPE IASetInputLayout(ID3D11InputLayout* l) override { auto* x = static_cast<InputLayout*>(l); if (layout != x) { Assign(layout, x); dirtyPipeline = true; } }
@@ -395,7 +437,7 @@ struct Context final : ID3D11DeviceContext {
     }
     void SetTargets(UINT n, ID3D11RenderTargetView* const* v, ID3D11DepthStencilView* d)
     {
-        for (UINT i = 0; i < kRtSlots; ++i) Assign(rtv[i], i < n && v ? static_cast<RenderTargetView*>(v[i]) : nullptr);
+        for (UINT i = 0; i < kRtSlots; ++i) Assign(rtv[i], i < n && v ? Stand(static_cast<RenderTargetView*>(v[i])) : nullptr);
         rtCount = n > kRtSlots ? kRtSlots : n; while (rtCount && !rtv[rtCount - 1]) --rtCount;
         Assign(dsv, static_cast<DepthStencilView*>(d)); dirtyTargets = dirtyPipeline = true;
         // Direct3D 11 takes a resource out of every shader-resource slot when it becomes an output, and it stays out
@@ -406,7 +448,7 @@ struct Context final : ID3D11DeviceContext {
         if (uavs != D3D11_KEEP_UNORDERED_ACCESS_VIEWS) {   // the call names every bound view: slots outside start .. start + uavs are emptied
             omUavCount = 0;
             for (UINT i = 0; i < kUavSlots; ++i) {
-                const bool named = u && i >= start && i - start < uavs; auto* x = named ? static_cast<UnorderedAccessView*>(u[i - start]) : nullptr;
+                const bool named = u && i >= start && i - start < uavs; auto* x = named ? Stand(static_cast<UnorderedAccessView*>(u[i - start])) : nullptr;
                 Assign(omUav[i], x); if (x) { ++omUavCount; if (counts && counts[i - start] != ~0u) SetCounter(x, counts[i - start]); }
             }
             dirtyOmUav = dirtyStates = true;
@@ -445,10 +487,10 @@ struct Context final : ID3D11DeviceContext {
     FLOAT STDMETHODCALLTYPE GetResourceMinLOD(ID3D11Resource*) override { return 0; }
 
     // ---- draws -------------------------------------------------------------------------------------------------------------
-    void STDMETHODCALLTYPE Draw(UINT count, UINT start) override { if (prof) ProfDraw(count); if (PrepareDraw(false)) rec->list->DrawInstanced(count, 1, start, 0); }
-    void STDMETHODCALLTYPE DrawIndexed(UINT count, UINT start, INT base) override { if (prof) ProfDraw(count); if (PrepareDraw(true)) rec->list->DrawIndexedInstanced(count, 1, start, base, 0); }
-    void STDMETHODCALLTYPE DrawInstanced(UINT count, UINT instances, UINT start, UINT startInstance) override { if (prof) ProfDraw(count); if (PrepareDraw(false)) rec->list->DrawInstanced(count, instances, start, startInstance); }
-    void STDMETHODCALLTYPE DrawIndexedInstanced(UINT count, UINT instances, UINT start, INT base, UINT startInstance) override { if (prof) ProfDraw(count); if (PrepareDraw(true)) rec->list->DrawIndexedInstanced(count, instances, start, base, startInstance); }
+    void STDMETHODCALLTYPE Draw(UINT count, UINT start) override { if (prof) ProfDraw(count); if (PrepareDraw(false) && !(dev->objects && ObjDirect(false, count, start, 0))) rec->list->DrawInstanced(count, 1, start, 0); }
+    void STDMETHODCALLTYPE DrawIndexed(UINT count, UINT start, INT base) override { if (prof) ProfDraw(count); drawStart = start; if (PrepareDraw(true)) { if (!(dev->objects && ObjDirect(true, count, start, base))) rec->list->DrawIndexedInstanced(count, 1, start, base, 0); if (const auto f = g_cutDirect.load(std::memory_order_relaxed)) if (CutHere()) f(count, start); if (dev->maskOn.load(std::memory_order_relaxed)) MaskDraw(count, start, base, nullptr, nullptr); } }
+    void STDMETHODCALLTYPE DrawInstanced(UINT count, UINT instances, UINT start, UINT startInstance) override { if (prof) ProfDraw(count); if (PrepareDraw(false)) { ObjState(0, rec->list.Get()); rec->list->DrawInstanced(count, instances, start, startInstance); } }
+    void STDMETHODCALLTYPE DrawIndexedInstanced(UINT count, UINT instances, UINT start, INT base, UINT startInstance) override { if (prof) ProfDraw(count); drawStart = start; if (PrepareDraw(true)) { ObjState(0, rec->list.Get()); if (const auto f = dev->objMiss.load(std::memory_order_relaxed)) if (ObjOn()) { const UINT all = count * instances; f(nullptr, static_cast<ID3D11Buffer*>(ib), 5, 1, &start, &all); } rec->list->DrawIndexedInstanced(count, instances, start, base, startInstance); } }
     void STDMETHODCALLTYPE DrawAuto() override { N11_TODO("DrawAuto"); }
     void Indirect(UINT kind, ID3D11Buffer* args, UINT offset);   // kind: 0 draw, 1 indexed draw, 2 dispatch
     void STDMETHODCALLTYPE DrawIndexedInstancedIndirect(ID3D11Buffer* b, UINT offset) override { Indirect(1, b, offset); }

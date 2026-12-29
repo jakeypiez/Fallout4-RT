@@ -33,6 +33,7 @@
 
 static const UINT kOutW = 3840, kOutH = 2160;
 static NVSDK_NGX_Parameter* ngx = nullptr;
+static UINT gLight = 0;   // the bits of a factor on the scene's light, taken away again by the display transforms (a dark room before the exposure; hdr_test -light); 0: none
 static ComPtr<ID3D12PipelineState> psoGb, psoGbMaterial, psoTonemap, psoAccumulate, psoResolve, psoSpecAdd;
 static UINT gSpec = 0;   // -spec (rr_test_spec.inl): a stand-in reflection term is added to the composed colour; how it is handed over (rr_test.hlsl, spec_add)
 static ComPtr<ID3D12Resource> outTex, outDisplay, accumTex, refTex;   // output size
@@ -105,10 +106,10 @@ static void Trace(Size& s, const Camera& cam, const Camera& prev, float sx, floa
     if (timing && queryCount == 0) { list->EndQuery(queryHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, queryCount++); queryNames.clear(); }
     s.p.Begin(list.Get(), f); s.p.Shadow(list.Get()); s.p.Gi(list.Get());
     { ID3D12Resource* in[6] = { nullptr, nullptr, s.p.ShadowResult(), s.p.GiResult() }; ID3D12Resource* out[3] = { s.color.Get(), s.lit.Get() };
-      Transition(out[0], kRead, kWrite); Transition(out[1], kRead, kWrite); s.p.Custom(list.Get(), psoComposite.Get(), "(test) composite", s.w, s.h, in, out, 0, 0, true); Transition(out[0], kWrite, kRead); Transition(out[1], kWrite, kRead); }
+      Transition(out[0], kRead, kWrite); Transition(out[1], kRead, kWrite); s.p.Custom(list.Get(), psoComposite.Get(), "(test) composite", s.w, s.h, in, out, 0, gLight, true); Transition(out[0], kWrite, kRead); Transition(out[1], kWrite, kRead); }
     if (gSpec) { ID3D12Resource* out[3] = { s.color.Get() }; Transition(out[0], kRead, kWrite); s.p.Custom(list.Get(), psoSpecAdd.Get(), "(test) reflection stand-in", s.w, s.h, none, out, nf[0], gSpec, false); Transition(out[0], kWrite, kRead); }
     if (m.toneMapFirst) { ID3D12Resource* in[6] = { nullptr, nullptr, s.color.Get() }; ID3D12Resource* out[3] = { s.colorLdr.Get() };
-        Transition(out[0], kRead, kWrite); s.p.Custom(list.Get(), psoTonemap.Get(), "(test) composite", s.w, s.h, in, out, 0, 0, false); Transition(out[0], kWrite, kRead); }
+        Transition(out[0], kRead, kWrite); s.p.Custom(list.Get(), psoTonemap.Get(), "(test) composite", s.w, s.h, in, out, 0, gLight, false); Transition(out[0], kWrite, kRead); }
     s.p.End(list.Get());
 }
 
@@ -172,7 +173,7 @@ static Img Display(Size& any, const Mode& m)
     rtp::Frame f; f.c.size[0] = (float)kOutW; f.c.size[1] = (float)kOutH; f.c.invSize[0] = 1.0f / kOutW; f.c.invSize[1] = 1.0f / kOutH;
     rtp::Passes& p = gOutPasses ? *gOutPasses : any.p; p.Bind(list.Get(), f);
     ID3D12Resource* in[6] = { nullptr, nullptr, outTex.Get() }; ID3D12Resource* out[3] = { outDisplay.Get() };
-    Transition(out[0], kRead, kWrite); p.Custom(list.Get(), psoTonemap.Get(), "(test) display", kOutW, kOutH, in, out, 0, 0, false); Transition(out[0], kWrite, kRead);
+    Transition(out[0], kRead, kWrite); p.Custom(list.Get(), psoTonemap.Get(), "(test) display", kOutW, kOutH, in, out, 0, gLight, false); Transition(out[0], kWrite, kRead);
     return ReadBack(outDisplay.Get());
 }
 
@@ -193,7 +194,7 @@ static Img Reference(Size& full, const Camera& cam, V3 barShift, int frames, UIN
     { ID3D12Resource* in[6] = { nullptr, nullptr, accumTex.Get() }; ID3D12Resource* out[3] = { refTex.Get() };
       Transition(out[0], kRead, kWrite); full.p.Custom(list.Get(), psoResolve.Get(), "(test) resolve", kOutW, kOutH, in, out, 0, 0, false); Transition(out[0], kWrite, kRead); }
     { ID3D12Resource* in[6] = { nullptr, nullptr, refTex.Get() }; ID3D12Resource* out[3] = { outDisplay.Get() };
-      Transition(out[0], kRead, kWrite); full.p.Custom(list.Get(), psoTonemap.Get(), "(test) display", kOutW, kOutH, in, out, 0, 0, false); Transition(out[0], kWrite, kRead); }
+      Transition(out[0], kRead, kWrite); full.p.Custom(list.Get(), psoTonemap.Get(), "(test) display", kOutW, kOutH, in, out, 0, gLight, false); Transition(out[0], kWrite, kRead); }
     return ReadBack(outDisplay.Get());
 }
 
@@ -281,7 +282,7 @@ static Result RunMode(Size& s, const Mode& m, const Refs& ref, const std::string
 int main(int argc, char** argv)
 {
     std::string out = ".local\\rr_test"; bool quick = false, specks = false, spec = false;
-    for (int i = 1; i < argc; ++i) { if (!strcmp(argv[i], "-quick")) quick = true; else if (!strcmp(argv[i], "-specks")) specks = true; else if (!strcmp(argv[i], "-spec")) spec = true; else if (!strcmp(argv[i], "-k") && i + 1 < argc) gSplitK = (float)atof(argv[++i]); else if (!strcmp(argv[i], "-rank") && i + 1 < argc) gSplitRank = atoi(argv[++i]); else if (!strcmp(argv[i], "-where") && i + 1 < argc) gSplitWhere = atoi(argv[++i]); else out = argv[i]; }
+    for (int i = 1; i < argc; ++i) { if (!strcmp(argv[i], "-quick")) quick = true; else if (!strcmp(argv[i], "-specks")) specks = true; else if (!strcmp(argv[i], "-today")) gToday = true; else if (!strcmp(argv[i], "-spec")) spec = true; else if (!strcmp(argv[i], "-k") && i + 1 < argc) gSplitK = (float)atof(argv[++i]); else if (!strcmp(argv[i], "-rank") && i + 1 < argc) gSplitRank = atoi(argv[++i]); else if (!strcmp(argv[i], "-where") && i + 1 < argc) gSplitWhere = atoi(argv[++i]); else out = argv[i]; }
     CreateDirectoryA(".local", nullptr); CreateDirectoryA(out.c_str(), nullptr); out += "\\"; setvbuf(stdout, nullptr, _IONBF, 0);
     W = kOutW; H = kOutH; RW = W; RH = H;   // (rt_test's camera takes its aspect ratio from the rendered rectangle, RW x RH)
     {   // the adapter whose name contains N11_TEST_ADAPTER (default NVIDIA)
