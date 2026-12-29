@@ -119,11 +119,11 @@ def compile_one(job):
     return md5, which, "ok"
 
 
-def step_compile(unique, state, jobs, force):
+def step_compile(unique, state, jobs, force, *, dxil_only=False):
     for folder in ("fxc", DXIL_DIR):
         os.makedirs(os.path.join(WORK, folder), exist_ok=True)
     key = {"fxc": "fxc", "dxc": DXC_KEY}
-    builds = ("fxc", "dxc") if DXIL_DIR == "dxil" else ("dxc",)
+    builds = ("fxc", "dxc") if DXIL_DIR == "dxil" and not dxil_only else ("dxc",)
     work = []
     for u in unique:
         entry = state.get(u["md5"], {})
