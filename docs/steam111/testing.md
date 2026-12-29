@@ -43,6 +43,18 @@ Two background sessions used fresh copies of the same save, autosaves off and th
 
 Each session included 27 timed views totaling about 476 seconds, excluding loads and captures. The 1% low is 1,000 divided by the 99th percentile frame time in milliseconds. The second session had more pipelines cached at startup. Idle camera angles and NPCs varied. The last two laps alone averaged 84.5 and 112.4 FPS respectively. Occasional spikes up to 77 ms remained in the updated session.
 
+### Vault 88 white spots
+
+In a near-black room of the same save, the raw bounce light held about 7,500 lone bright pixels a frame. The game’s bloom runs before Ray Reconstruction and turned the brightest into glowing discs, at new places every frame. Turning bounce light off left 1. Turning lamp shadows off left about 5,500. Rare samples are now averaged over time and the surface before the game sees them. The measurements below are from disposable copies of the save at 2015 × 1263 to 3024 × 1898, with old and new handling switched within one session where a comparison needed it.
+
+| Same view | Raw | Averaged |
+| --- | ---: | ---: |
+| Lone bright pixels a frame | 7,530 | 1 |
+| Mean linear brightness, darker half | 0.00060 | 0.00099 |
+| Median frame time without the FPS cap | 6.9 ms | 7.5 ms |
+
+Mean brightness stayed within 0.1% in Sanctuary at noon and 1.3% in the Dugout Inn. Tests covered standing still and turning. Walking, and how quickly bounce light follows a lamp being switched, were not measured. [Cause, method and switches](../port/CHANGES.md#310-dlss-ray-reconstruction-hdr-reflex).
+
 ## Repeat the checks
 
 From the repository root, set `$game` to your installation directory. Run the options test after building.

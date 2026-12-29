@@ -11,11 +11,11 @@ using System.Text.RegularExpressions;
 
 [assembly: AssemblyTitle("Fallout 4 RT Setup")]
 [assembly: AssemblyProduct("Fallout 4 RT for Steam 1.11.240.0")]
-[assembly: AssemblyVersion("0.1.0.0")]
+[assembly: AssemblyVersion("0.1.1.0")]
 
 namespace Fallout4RT {
     internal sealed class Setup {
-        internal const string Version = "0.1.0";
+        internal const string Version = "0.1.1";
         const string ExeHash = "FDCEF37AC1230AF6D0B0050EB2142B139EF3A867B37B9211FB6EDFCC646072F8";
         const string ArchiveHash = "6FECBD744F0F3235DEA45DDA4C259ABD90FB599897ECB04226C9916A723889D3";
         // The loader is always last in on install and first out on removal.
