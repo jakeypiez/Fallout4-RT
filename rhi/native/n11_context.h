@@ -279,7 +279,7 @@ struct Context final : ID3D11DeviceContext {
     void BindStage(Stage s, UINT rootBase);
     void BindCbTable(Stage s, UINT rootBase);
     void BindTables(Stage s, UINT rootBase);
-    bool HazardWithOutputs(const ShaderResourceView* v) const;
+    bool HazardWithOutputs(const ShaderResourceView* v) const; bool WrittenByDispatch(const ShaderResourceView* v) const;
     void PrepareCompute();
     void OutputUavStates(); void BindOutputUavs();     // the pixel shader's unordered-access views
     bool Promote(Buffer* b);                           // a constant buffer kept in upload memory becomes a buffer in GPU memory, so that the GPU can write it
