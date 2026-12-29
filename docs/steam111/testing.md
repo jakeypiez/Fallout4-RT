@@ -55,6 +55,25 @@ In a near-black room of the same save, the raw bounce light held about 7,500 lon
 
 Mean brightness stayed within 0.1% in Sanctuary at noon and 1.3% in the Dugout Inn. Tests covered standing still and turning. Walking, and how quickly bounce light follows a lamp being switched, were not measured. [Cause, method and switches](../port/CHANGES.md#310-dlss-ray-reconstruction-hdr-reflex).
 
+### Ray tracing quality and path tracing
+
+Average frame times without the FPS cap, camera still, at 3024 × 1898 with HDR10, DLSS Quality and Ray Reconstruction on an RTX 4090. Each value is one run of about three seconds in a disposable copy of the save.
+
+| View | Standard | Ultra | Path tracing |
+| --- | ---: | ---: | ---: |
+| Vault 88, dark corner | 7.2 ms | 10.3 ms | 12.3 ms |
+| Vault 88, second view | 7.2 ms | 10.7 ms | 13.7 ms |
+| Vault 111, cryo room | 7.8 ms | 12.1 ms | 15.2 ms |
+| Mass Fusion lobby | 10.0 ms | 18.4 ms | 23.8 ms |
+| Dugout Inn | 6.7 ms | 8.7 ms | 10.8 ms |
+| Sanctuary at noon | 8.1 ms | 11.9 ms | 12.6 ms |
+
+Pictures were checked at rest, after sudden turns and during a slow turn, and in two of the rooms without Ray Reconstruction. The setting was changed in the game’s own menu from Standard to Path tracing and back. It applied at once and was still set after reopening the menu.
+
+Offline, the light of the traced paths stayed within 0.1% of an independent reference for one to eight bounces. In a dark room with one small lamp, averaging rare reflection samples took lone bright pixels from 2,711 a frame to 0 and kept the mean light within 1.4%. Sheen from a small lamp on a dark surface builds up over about 0.4 s after a fast turn, longer at low frame rates.
+
+Long sessions, combat, weather and other graphics cards were not tested. Four offline checks fail as they did in 0.1.1: three time limits (two for ReSTIR, one for the lamp pass) and one reflection check on a car roof. [Method and limits](../port/rt_path.md).
+
 ## Repeat the checks
 
 From the repository root, set `$game` to your installation directory. Run the options test after building.
