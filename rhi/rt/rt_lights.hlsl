@@ -238,6 +238,32 @@ float BodyLets(float3 from, float3 lamp, float3 L, float dist, float2 u)
     }
     return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0.0 : 1.0;
 }
+// What of lamp l's light reaches the surface: one ray toward it (a point of its source when it has a size). salt: which
+// random numbers. own: it is the player's own light (its own source radius, and nothing of the player in the way).
+float3 LampVis(uint2 px, RtLight l, bool own, bool firstPerson, Surface sf, float3 pL, float pDist, float pNL, uint salt)
+{
+    float3 vis;
+    float3 target = l.pos;
+    float size = own ? PlayerLampSize() : LampSize(l);
+    uint keepBody = g_rtBody; if (own) g_rtBody = 0;
+    if (size > 0) { float3 t, b; Basis(pL, t, b); float a = Hash(px, g_frame, salt) * 6.2831853, rr = sqrt(Hash(px, g_frame, salt + 1)) * min(size, 0.25 * pDist);
+                             target += t * (rr * cos(a)) + b * (rr * sin(a)); }
+    float3 from = sf.pos + (pNL < 0 ? -sf.N : sf.N) * Bias(length(sf.pos - g_cameraPos));   // (hair lit from behind: from its far side, as the sun's pass does)
+    float3 dir = target - from; float len = length(dir); dir /= max(len, 1e-3);
+    // RT_FLAG_CONTACT: the stretch the start offset skips, through the depth buffer toward the lamp (not for first-person pixels)
+    const bool contact = (g_flags & RT_FLAG_CONTACT) && !firstPerson && pNL > 0 && ContactShadow(px, sf.pos, sf.N, pL, length(sf.pos - g_cameraPos)) == 0;
+    if (g_lsFlags & RT_LS_SIGNAL) {
+        float tOcc; vis = VisibilityNearest(from, dir, max(len - LampStop(l, len), 0), tOcc);
+        if (contact) { vis = 0; tOcc = min(tOcc, 1.0); }
+        u_1[px] = float4(vis, RtNrdPenumbraLocal(tOcc, len, 2 * size));
+    } else if (!own && BodySoft(firstPerson, size)) {
+        g_rtBody = RT_MASK_PLAYER; vis = Visibility(from, dir, 0, max(len - LampStop(l, len), 0)); g_rtBody = RT_BODY_ALL;
+        if (any(vis > 0)) vis *= BodyLets(from, l.pos, pL, pDist, float2(Hash(px, g_frame, salt + 2), Hash(px, g_frame, salt + 3)));
+    } else vis = Visibility(from, dir, 0, max(len - LampStop(l, len), 0));
+    if (contact) vis = 0;
+    g_rtBody = keepBody;
+    return vis;
+}
 // Last frame's denoised shares at a pixel of last frame (trace; they are kept at the resolution they were denoised at).
 float4 PrevShares(int2 at) { if (p_a & 1) at = min(at >> 1, (int2(g_size) - 1) >> 1); return saturate(t_d.Load(int3(at, 0))); }
 
@@ -369,27 +395,8 @@ void trace(uint3 id : SV_DispatchThreadID)
         }
     }
     if (held) vis = 1;
-    else if (rays && !(l.flags & RT_LIGHT_NOSHADOW)) {
-        float3 target = l.pos;
-        float size = own ? PlayerLampSize() : LampSize(l);
-        uint keepBody = g_rtBody; if (own) g_rtBody = 0;
-        if (size > 0) { float3 t, b; Basis(pL, t, b); float a = Hash(px, g_frame, 7) * 6.2831853, rr = sqrt(Hash(px, g_frame, 8)) * min(size, 0.25 * pDist);
-                                 target += t * (rr * cos(a)) + b * (rr * sin(a)); }
-        float3 from = sf.pos + (pNL < 0 ? -sf.N : sf.N) * Bias(length(sf.pos - g_cameraPos));   // (hair lit from behind: from its far side, as the sun's pass does)
-        float3 dir = target - from; float len = length(dir); dir /= max(len, 1e-3);
-        // RT_FLAG_CONTACT: the stretch the start offset skips, through the depth buffer toward the lamp (not for first-person pixels)
-        const bool contact = (g_flags & RT_FLAG_CONTACT) && !firstPerson && pNL > 0 && ContactShadow(px, sf.pos, sf.N, pL, length(sf.pos - g_cameraPos)) == 0;
-        if (g_lsFlags & RT_LS_SIGNAL) {
-            float tOcc; vis = VisibilityNearest(from, dir, max(len - LampStop(l, len), 0), tOcc);
-            if (contact) { vis = 0; tOcc = min(tOcc, 1.0); }
-            u_1[px] = float4(vis, RtNrdPenumbraLocal(tOcc, len, 2 * size));
-        } else if (!own && BodySoft(firstPerson, size)) {
-            g_rtBody = RT_MASK_PLAYER; vis = Visibility(from, dir, 0, max(len - LampStop(l, len), 0)); g_rtBody = RT_BODY_ALL;
-            if (any(vis > 0)) vis *= BodyLets(from, l.pos, pL, pDist, float2(Hash(px, g_frame, 9), Hash(px, g_frame, 10)));
-        } else vis = Visibility(from, dir, 0, max(len - LampStop(l, len), 0));
-        if (contact) vis = 0;
-        g_rtBody = keepBody;
-    } else if (g_lsFlags & RT_LS_SIGNAL) u_1[px] = float4(1, 1, 1, kRtNoOccluder);
+    else if (rays && !(l.flags & RT_LIGHT_NOSHADOW)) vis = LampVis(px, l, own, firstPerson, sf, pL, pDist, pNL, 7);
+    else if (g_lsFlags & RT_LS_SIGNAL) u_1[px] = float4(1, 1, 1, kRtNoOccluder);
     if (!(g_lsFlags & RT_LS_SIGNAL)) u_1[px] = float4(float(pick) + 1, min(W, 60000.0), M, 0);
 
     // The estimates of the shares. The chosen light speaks for all of them, so its colour and its balance of diffuse
@@ -408,7 +415,34 @@ void trace(uint3 id : SV_DispatchThreadID)
     float3 xD = cD + (vis - cD) * chromaD;
     float xS = cS + (visL - cS) * chromaS;
     if (held) { xD = heldD; xS = heldS; }
-    if (!rays) { xD = 1; xS = 1; }    u_0[px] = float4(clamp(xD, -4, 4), clamp(xS, -4, 4));
+    if (!rays) { xD = 1; xS = 1; }
+    xD = clamp(xD, -4, 4); xS = clamp(xS, -4, 4);
+    // More rays a pixel (rtp::Settings::lightsRays, p_c as a float; raw estimates only, for Ray Reconstruction): each toward a
+    // lamp of its own, drawn from equal shares of the weights so that they spread over the lamps, and the mean of all.
+    const uint more = (p_d & 1) && rays && !held && !(g_lsFlags & RT_LS_SIGNAL) ? min(uint(asfloat(p_c) + 0.5), 4u) : 0;
+    if (more > 1) {
+        uint at[4] = { ~0u, ~0u, ~0u, ~0u }; float want[4] = { 0, 0, 0, 0 }, before = 0;
+        for (uint s = 1; s < more; ++s) want[s] = (s - 1 + Hash(px, g_frame, 16 + s)) / (more - 1) * wSum;
+        for (uint i = 0; i < top + strata; ++i) {
+            uint k = i < top ? i : top + min(uint((i - top + u0) * step), tail - 1), idx = grid ? min(g_lightGrid[first + k], g_lightCount - 1) : k;
+            float3 d3, s3, L; float dist, NL; if (!LampAt(idx, firstPerson, sf, d3, s3, L, dist, NL)) continue;
+            float after = before + LampWeight(sf, d3, s3) * (i < top ? 1 : step);
+            for (uint s2 = 1; s2 < more; ++s2) if (want[s2] >= before && want[s2] < after) at[s2] = idx;
+            before = after;
+        }
+        float3 sumD = xD; float sumS = xS;
+        for (uint m = 1; m < more; ++m) {
+            float3 d3, s3, L; float dist, NL;
+            if (at[m] == ~0u || !LampAt(at[m], firstPerson, sf, d3, s3, L, dist, NL)) { sumD += xD; sumS += xS; continue; }   // (rounding at the end of the sum)
+            RtLight lm = g_lights[at[m]]; const bool ownM = PlayerLamp(at[m]); if (ownM && firstPerson && PlayerFp() == 2u) lm = g_lights[PlayerFpRecord()];
+            const float3 v = (lm.flags & RT_LIGHT_NOSHADOW) ? 1 : LampVis(px, lm, ownM, firstPerson, sf, L, dist, NL, 16 + 4 * m);
+            const float Wm = wSum / LampWeight(sf, d3, s3);
+            const float3 cd = float3(Ud.r > 1e-7 ? d3.r / Ud.r * Wm : 1, Ud.g > 1e-7 ? d3.g / Ud.g * Wm : 1, Ud.b > 1e-7 ? d3.b / Ud.b * Wm : 1);
+            sumD += clamp(v * cd, -4, 4); sumS += clamp(Luma(v) * (lumUs > 1e-7 ? Luma(s3) / lumUs * Wm : 1), -4, 4);
+        }
+        xD = sumD / more; xS = sumS / more;
+    }
+    u_0[px] = float4(xD, xS);
 }
 
 // Only when some cell holds more lights than are looked at a pixel: there the unshadowed light is an estimate that

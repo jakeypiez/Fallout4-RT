@@ -115,6 +115,7 @@ struct MenuPlace { const char* name; const char* under; };
 inline const MenuPlace* MenuOrder(int* count)
 {
     static const MenuPlace k[] = {
+        { "F4RHI_RTQUALITY", "" },            // the overall setting comes first of ours (the game fills its own rows by their place in the list, so none of ours may stand above them)
         { "F4RHI_DLSS", "" }, { "F4RHI_UPSCALER", "F4RHI_DLSS" }, { "F4RHI_DLSS_RR", "F4RHI_DLSS" }, { "F4RHI_DLSS_RR_HUE", "F4RHI_DLSS_RR" },
         { "F4RHI_FG", "" }, { "F4RHI_FPSCAP", "" }, { "F4RHI_REFLEX", "" },
         { "F4RHI_SHADOWS", "" }, { "F4RHI_SOFTSHADOWS", "F4RHI_SHADOWS" }, { "F4RHI_CASTER_RANGE", "F4RHI_SHADOWS" },
@@ -144,6 +145,7 @@ struct Table
         F4OPT("F4RHI_HDR_PEAK", "HDR peak (nits, 0 = as the display reports)", "Display", SLIDER, RESTART, 0, 10000, 50, "", "", "0", "Brightest value sent to the display under HDR."),
         F4OPT("F4RHI_HDR_COLOUR", "HDR colour match (%)", "Display", SLIDER, LIVE, 0, 100, 5, "", "", "100", "How far bright colours under HDR keep the hue and strength they have without it. At 0 bright yellows lean to orange and bright reds are deeper."),
         F4OPT("F4RHI_FAR_COLOUR", "Distant colour strength", "Display", SLIDER, LIVE, 0.5, 1.5, 0.05, "", "", "1.25", "Colour of sunlit surfaces far away (100 m and more). 1 is the game's own. Needs GGX lighting."),
+        F4OPT("F4RHI_RTQUALITY", "Ray tracing quality", "Ray tracing", CHOICE, LIVE, 0, 0, 0, "standard|high|ultra|path", "Standard|High|Ultra|Path tracing", "standard", "How the picture is lit. High and Ultra use more rays: cleaner indoors, most of all just after turning. Path tracing follows light from surface to surface, reflections included. Each step costs frame rate."),
         F4OPT("F4RHI_SHADOWS", "Ray-traced sun shadows", "Ray tracing", TOGGLE, RESTART, 0, 1, 1, "", "", "0", "The sun's shadows from rays in place of shadow maps."),
         F4OPT("F4RHI_SOFTSHADOWS", "Soft sun shadows", "Ray tracing", TOGGLE, RESTART, 0, 1, 1, "", "", "0", "Sun shadows that soften with distance from the caster."),
         F4OPT("F4RHI_SUNCASCADES", "Sun cascade plan (advanced)", "Ray tracing", SLIDER, RESTART, 0, 95, 1, "", "", "0", "Which of the game's own sun shadow work is left out under ray-traced sun shadows (a bit mask; 95 in the play configuration)."),

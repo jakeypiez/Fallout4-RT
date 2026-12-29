@@ -46,6 +46,12 @@ struct ReflectSettings {
     bool  denoise = true;           // off: Result() is the raw trace, upsampled
     UINT  weight = 0;               // 0: Result() rgb is the radiance itself; 1 / 2: it is multiplied by what the surface reflects of it (rt_reflect_weight.hlsli,
                                     // ReflWeight: 1 the game's own lighting, 2 the GGX replacement) and by a: ready to be added to the specular light
+    // Rare light (rt_reflect.hlsl): the few samples far brighter than their neighbourhood are taken out of the trace, averaged by
+    // themselves over more frames and more of the surface, and added back. Without it they are dots that flicker in dark rooms.
+    // (Not with another denoiser, `external`, nor with missKeep and the own one: the cheap profile stays what it is.)
+    bool  rare = false;
+    UINT  rareHistory = 128, rareAtrous = 6;  // most frames averaged; filter iterations (steps 1, 2, 4 ...; at most 6)
+    float rareBlur = 64.0f;         // widest reach of that filter, in traced pixels (never wider than the lobe's own blur allows, as below)
     float envGain = 1.0f;           // with weight: how much the game's own cube-map weight counts (needs ReflectFrame::envmap)
     UINT  history = 24;             // most frames accumulated (smooth surfaces keep half of it)
     UINT  atrous = 3;               // spatial filter iterations (steps 1, 2, 4)
@@ -112,7 +118,7 @@ public:
 
 private:
     struct Tex { Microsoft::WRL::ComPtr<ID3D12Resource> r; D3D12_RESOURCE_STATES state; };
-    enum { kPasses = 16, kSrvs = 16, kUavs = 3, kSlots = kSrvs + kUavs, kFrameSets = 4 };   // (srv 14, 15: the water pass's two textures, t24 and t25)
+    enum { kPasses = 20, kSrvs = 16, kUavs = 3, kSlots = kSrvs + kUavs, kFrameSets = 4 };   // (srv 14, 15: the water pass's two textures, t24 and t25)
 public:
     enum { kWaterTriangles = 256 };
 private:
@@ -121,18 +127,18 @@ private:
     void Bind(ID3D12GraphicsCommandList4* list);
     void Prepare(ID3D12GraphicsCommandList4* list, const ReflectFrame& frame);
     void Tables(ID3D12GraphicsCommandList4* list, ID3D12Resource* const srv[kSrvs], ID3D12Resource* const uav[kUavs]);
-    void Dispatch(ID3D12GraphicsCommandList4* list, int pipeline, const char* name, UINT w, UINT h, Tex* const srv[6], Tex* const uav[3], UINT a);
+    void Dispatch(ID3D12GraphicsCommandList4* list, int pipeline, const char* name, UINT w, UINT h, Tex* const srv[6], Tex* const uav[3], UINT a, UINT b = 0);
 
     Microsoft::WRL::ComPtr<ID3D12Device5> device_;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> root_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> pso_[5];
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap_;
     Microsoft::WRL::ComPtr<ID3D12Resource> cb_, dummy_, blueUpload_, waterBuf_;
-    Tex blue_, raw_, geo_[2], hist_[2], mom_[2], filt_[2], result_, wraw_, wgeo_;
+    Tex blue_, raw_, geo_[2], hist_[2], mom_[2], filt_[2], result_, wraw_, wgeo_, rare_, rareHist_[2], rareMom_[2], rareFilt_[2];
     unsigned char* cbAt_ = nullptr; float* waterAt_ = nullptr; UINT waterNow_ = 0; bool waterMade_ = false, waterBound_ = false;
     UINT w_ = 0, h_ = 0, rw_ = 0, rh_ = 0, tw_ = 0, th_ = 0, ratioMade_ = 0, inc_ = 0, maxTex_ = 0, pass_ = 0, cbSlot_ = 0, cur_ = 0;
     float lastScale_[2] = { 0, 0 }; UINT lastRatio_ = 0;
-    bool reset_ = true, blueSent_ = false;
+    bool reset_ = true, blueSent_ = false; int rareMode_ = -1;
     UINT64 bytes_ = 0;
     ReflectFrame frame_;
     const char* error_ = "";

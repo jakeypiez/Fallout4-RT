@@ -23,7 +23,7 @@
 using Microsoft::WRL::ComPtr;
 namespace rtp {
 
-static_assert(sizeof(Constants) == 592, "Constants must match RtCb in rt_common.hlsli");
+static_assert(sizeof(Constants) == 608, "Constants must match RtCb in rt_common.hlsli");
 static_assert(sizeof(Light) == 64, "Light must match RtLight in rt_common.hlsli");
 static_assert(sizeof(Instance) == 64, "Instance must match RtInstance in rt_common.hlsli");
 enum { P_PREP, P_SHADOW, P_GI_TRACE, P_GI_UPSAMPLE, P_TEMPORAL, P_ATROUS, P_LS_TRACE, P_LS_ACCUMULATE, P_LS_RESOLVE, P_LS_DOWN, P_LS_CENSUS, P_GI_DOWNSAMPLE, P_COUNT };
@@ -537,7 +537,7 @@ bool Passes::Lights(ID3D12GraphicsCommandList4* list, const Frame& frameIn, cons
     const UINT c = geoCur_, p = c ^ 1; const Constants& k = frame_.c;
     Tex* const rawT = hold ? &lsShare_[c] : &lsRaw_; if (hold) lsHeldAt_ = prepFrame_;
     { Tex* srv[kSrvs - 4] = { &geo_[c], &geo_[p], nullptr, nullptr, reuse ? &lsRes_[p] : nullptr, centre || holdPrev ? &lsShare_[p] : nullptr }; Tex* uav[kUavs] = { rawT, signal ? &lsSig_ : reuse ? &lsRes_[c] : nullptr, &lsUd_, &lsUs_ };
-      extAFormat_ = in.albedoFormat; Dispatch(list, P_LS_TRACE, "lights trace", rw, rh, srv, uav, half ? 1u : 0u, holdPrev ? 1u : 0u, 0, in.material, 0, in.albedo); extAFormat_ = DXGI_FORMAT_UNKNOWN; }
+      extAFormat_ = in.albedoFormat; Dispatch(list, P_LS_TRACE, "lights trace", rw, rh, srv, uav, half ? 1u : 0u, holdPrev ? 1u : 0u, den ? 0.0f : (float)settings.lightsRays, in.material, 0, in.albedo); extAFormat_ = DXGI_FORMAT_UNKNOWN; }
     Tex* ud = &lsUd_; Tex* us = &lsUs_;
     if (accumulate) {
         Tex* srv[kSrvs - 4] = { &geo_[c], &geo_[p], &lsUd_, &lsUs_, &lsAccD_[p], &lsAccS_[p] }; Tex* uav[kUavs] = { &lsAccD_[c], &lsAccS_[c], nullptr, nullptr };

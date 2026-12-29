@@ -49,6 +49,7 @@ static float gBump = 0;               // > 0: the stand-in G-buffer's normals ar
 static double gCpuMs = 0; static long gCpuFrames = 0;   // time the CPU spent recording Begin .. End
 static bool gCropRead = false;        // ReadBack returns only the rendered corner of a texture (the -nrd comparison); else all of it
 static bool gAutoJitter = false, jitterWanted = false;   // Frame shifts the projection of the cameras it is given by the game's eight-step sequence (-jitter, in the -nrd comparison)
+static UINT gPathBounces = 0; static float gPathGain = 1;   // path_test.inl: rtp::Constants::pathBounces / pathGain
 static float gContactLen = 0, gContactReach = 1000;   // rt_test_contact.inl: rtp::Constants::contactLen / contactReach
 static bool gOptNrd = false;          // what Opt::nrd starts as (rt_test_combined.inl)
 static void HaltonJitter(int k, float* j);
@@ -408,7 +409,7 @@ static void Frame(const Camera& camGiven, const Camera& prevGiven, const Opt& o)
     c.giRayLength = 1e5f; c.giClamp = 50; c.offscreenBounce = o.floorShare; c.shadowRayLength = 1e5f;
     memcpy(c.gridMin, gridConstants.gridMin, sizeof c.gridMin); c.gridInvCell = gridConstants.gridInvCell; memcpy(c.gridDim, gridConstants.gridDim, sizeof c.gridDim);
     if (c.lightCount != lightsSet) c.gridDim[0] = c.gridDim[1] = c.gridDim[2] = 0;   // (the grid lists all of them)
-    c.tableTex = 2; c.litScale = 3; c.biasGrow = 0.002f; c.biasMax = 4; c.contactLen = gContactLen; c.contactReach = gContactReach;
+    c.tableTex = 2; c.litScale = 3; c.biasGrow = 0.002f; c.biasMax = 4; c.contactLen = gContactLen; c.contactReach = gContactReach; c.pathBounces = gPathBounces; c.pathGain = gPathGain;
     { static float even = -1; if (even < 0) { const char* e = getenv("RT_LIGHTEVEN"); even = e ? (float)atof(e) : 0.25f; if (const char* k = getenv("RT_GICLAMP")) passes.settings.giClamp = (float)atof(k); } c.lightEven = even; }   // (environment: for trying values)
     c.ambX[3] = o.barShift.x - o.barWas.x; c.ambY[3] = o.barShift.y - o.barWas.y; c.ambZ[3] = o.barShift.z - o.barWas.z;   // (rt_test.hlsl: the bar's motion vectors)
     passes.settings.denoise = o.denoise; passes.settings.nrdShadow = passes.settings.nrdGi = o.nrd;
@@ -810,6 +811,7 @@ static int NrdCompare(const Camera& cam, const std::string& out)
 #ifndef RT_TEST_NO_MAIN   // (lights_test.cpp includes this file for its helpers)
 #include "restir_test.inl"   // ReSTIR GI against the old indirect pass (RestirInit, RestirMaterials, RestirTests, RestirTiming)
 #include "bounce_test.inl"   // the radiance cache: every bounce, on screen or not (BounceInit, BounceTests, BounceTiming)
+#include "path_test.inl"     // path tracing: every bounce traced (PathTests, PathTiming)
 
 int main(int argc, char** argv)
 {
@@ -866,6 +868,7 @@ int main(int argc, char** argv)
     if (scaleOnly) return ScaleTests(out);
     if (combinedOnly) return CombinedTable(out);
     if (getenv("RT_RESTIR_NRD")) { RestirNrdTable(cam); printf("\n%s (%d failed)\n", failures ? "FAILED" : "ALL PASSED", failures); return failures ? 1 : 0; }   // ReSTIR GI with its own denoiser and with NRD (a table; restir_test.inl)
+    if (getenv("RT_PATH_ONLY")) { if (timeOnly) PathTiming(); else PathTests(out); printf("\n%s (%d failed)\n", failures ? "FAILED" : "ALL PASSED", failures); return failures ? 1 : 0; }   // (for working on that part alone)
     if (timeOnly) { if (!getenv("RT_BOUNCE_ONLY")) { Timing(cam); RestirTiming(cam); } BounceTiming(); return failures ? 1 : 0; }
     if (getenv("RT_BOUNCE_ONLY")) { BounceTests(out); printf("\n%s (%d failed)\n", failures ? "FAILED" : "ALL PASSED", failures); return failures ? 1 : 0; }   // (for working on that part alone)
     if (getenv("RT_RESTIR_ONLY")) { RestirTests(cam, out); printf("\n%s (%d failed)\n", failures ? "FAILED" : "ALL PASSED", failures); return failures ? 1 : 0; }   // (for working on that part alone)
@@ -1186,6 +1189,7 @@ int main(int argc, char** argv)
     // ---- 11. time per pass ------------------------------------------------------------------------------------------
     RestirTests(cam, out);   // ReSTIR GI against the indirect pass above (restir_test.inl)
     BounceTests(out);        // the radiance cache (bounce_test.inl)
+    PathTests(out);          // path tracing (path_test.inl)
     Timing(cam);
     printf("\n%s (%d failed). Pictures in %s\n", failures ? "FAILED" : "ALL PASSED", failures, out.c_str());
     return failures ? 1 : 0;

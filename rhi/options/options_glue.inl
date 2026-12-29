@@ -19,7 +19,7 @@ static bool OptionApply(int, const char* name, const char* value)
     if (!strcmp(n, "LOADSCALE")) { g_loadScale.asked = -1; return true; }       // (a bracket already open closes on its own state: stage 2 looks at `saved`)
     if (!strcmp(n, "PIPBOYSCALE")) { g_menuScale.pipAsked = -1; return true; }
     if (!strcmp(n, "POSTSCALE")) { g_menuScale.postAsked = -1; return true; }
-    for (const char* k : { "WAVES", "FOG_BRIGHT", "FOG_FAR", "FOG_STYLE", "AIR", "AIR_WARM", "GRASS_FAR", "HDR_COLOUR", "FAR_COLOUR", "GI_COLOUR", "GI_SUNSCALE", "DLSS_RR_HUE" }) if (!strcmp(n, k)) return true;   // (read again within half a second, through f4opt::Env)
+    for (const char* k : { "WAVES", "FOG_BRIGHT", "FOG_FAR", "FOG_STYLE", "AIR", "AIR_WARM", "GRASS_FAR", "HDR_COLOUR", "FAR_COLOUR", "GI_COLOUR", "GI_SUNSCALE", "DLSS_RR_HUE", "RTQUALITY" }) if (!strcmp(n, k)) return true;   // (read again within half a second, through f4opt::Env)
     if (!strncmp(n, "FOV_", 4)) { fovopt::again = true; return true; }
     if (!strcmp(n, "FLARESCALE")) { g_flareAsked = -1; return true; }
     return false;

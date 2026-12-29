@@ -4,6 +4,9 @@ Written 2026-12-24 on branch `w3-bounce` (worktree `<worktrees>\bounce`, based o
 outside the game only; nothing here has run in the game.** Off unless `F4RHI_GI_BOUNCES` or `F4RHI_GI_CACHE` is set:
 without them no frame is attached to the cache and both indirect passes shade their hits as before.
 
+Since 2026-12-29 there is a second way to more bounces, tested in the game: path tracing (`F4RHI_RTQUALITY=path`,
+`rt_path.md`), which traces them and does not use this cache.
+
 Files: `rhi\rt\rt_cache.hlsli` (lookup), `rhi\rt\rt_cache.hlsl` (update pass), `rhi\rt\rt_cache.h/.cpp`
 (`rtp::RadianceCache`), tests `rhi\rt\test\bounce_test.inl`, `bounce_test.hlsl`. Pictures named below are written by
 the test to `<worktrees>\bounce\.local\rt_test\` (not committed).

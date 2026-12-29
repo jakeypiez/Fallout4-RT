@@ -4,6 +4,9 @@ Written 2026-12-24 on branch `w3-refl` (worktree `<worktrees>\refl`, from `266a8
 (offline, RTX 5090, `rhi\rt\test\build_refl.ps1 -Run`), **S** read from the source or the earlier documents,
 **I** inferred. **Nothing in this document has been run in the game**; section 7 is what to run, not what was seen.
 
+Since 2026-12-29 path tracing (`F4RHI_RTQUALITY=path`, `rt_path.md`) runs this pass at one ray a pixel, and rare bright
+samples are averaged apart (`F4RHI_RTREFLECT_RARE`, `rt_path.md` section 3). That was run in the game.
+
 ## Summary
 
 - `F4RHI_RTREFLECT=1` (default off) traces one reflection ray for every 2 x 2 rendered pixels from surfaces the

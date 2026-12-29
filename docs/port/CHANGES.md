@@ -120,7 +120,8 @@ cascades out altogether, and drawing fewer pixels.
 | Rows in the game's Settings > Display | in the play configuration | `F4RHI_OPTIONS_INGAME=1` |
 | Pip-Boy light with shadows, or as a flashlight | shadows in the play configuration; flashlight selectable in the menu ([3.6](#36-lamp-shadows-fill-lights-and-other-local-lights)) | `F4RHI_PIPBOYLIGHT_MODE` |
 | Emissive shapes as lights | built, switched off | `F4RHI_EMISSIVE_LIGHTS` |
-| Full reflection profile; water reflections | built, switched off | `F4RHI_RTREFLECT=1`, `_RTREFLECT_WATER` |
+| Path tracing: up to eight bounces, reflections included | built, off by default, a step of the menu's "Ray tracing quality" ([3.13](#313-in-game-display-options), `rt_path.md`) | `F4RHI_RTQUALITY=path` |
+| Full reflection profile; water reflections | built, switched off (path tracing runs the full profile at one ray a pixel) | `F4RHI_RTREFLECT=1`, `_RTREFLECT_WATER` |
 | ReSTIR GI; radiance cache for further bounces; half-grid GI under Ray Reconstruction | built, switched off | `F4RHI_GI=restir`, `_GI_BOUNCES`, `_RR_GIHALF` |
 | NRD denoisers | built (optional at build time), switched off | `F4RHI_RTDENOISE=nrd` |
 | Light through thin surfaces; glass in the ray scene; ray-traced ambient occlusion | built, switched off | `F4RHI_RTTRANSMIT`, `_RTGLASS`, `_AO` |
@@ -200,7 +201,7 @@ runs on the native layer's own device and queue.
 
 ### 2.3 The options system and its precedence
 
-More than 400 `F4RHI_*` switches exist; most are tuning and diagnostics. The 53 that a player might set are also rows of
+More than 400 `F4RHI_*` switches exist; most are tuning and diagnostics. The 54 that a player might set are also rows of
 one table in `rhi/options/options.h` (name, label, group, type, live or restart, range, built-in default). Every read
 of a table switch goes through `f4opt::Env`, a drop-in for `GetEnvironmentVariableA`, which answers in this order:
 
@@ -786,7 +787,8 @@ no menu row, and the code is kept in `rhi/sun/casters.inl`.
 
 **State: one-bounce pass in the play configuration** (`F4RHI_GI=1`); ReSTIR GI, the radiance cache, half-grid GI
 under Ray Reconstruction and NRD are **built, switched off**. Checks **R10**, **R6**; documents `rt_next.md`,
-`rt_restir_gi.md`, `rt_bounces.md`, `rt_nrd.md`, `rt_transmission.md`.
+`rt_restir_gi.md`, `rt_bounces.md`, `rt_nrd.md`, `rt_transmission.md`. **Path tracing** (`F4RHI_RTQUALITY=path`; `rt_path.md`) carries the
+same rays on over up to eight bounces, in place of the last point of the list below.
 
 #### The one-bounce pass
 
@@ -959,7 +961,7 @@ the play configuration and then taken out again because of a speck pattern on da
 of it stays in the code and the Display menu still offers the row "Reflections": Off / On / Lite (metal). The full
 profile and water are **built, switched off**. Check **R12**; document `rt_reflections.md` (last section).
 
-#### The full profile (`F4RHI_RTREFLECT=1`; built, switched off)
+#### The full profile (`F4RHI_RTREFLECT=1`; built, switched off; run by path tracing)
 
 - **What:** `rhi/rt/rt_reflect.hlsl`. For pixels with gloss of 0.3 or more: one GGX-distributed ray per 2 x 2
   pixels. A hit the camera can see takes last frame's lit picture; any other hit is lit by the pass; a miss takes
@@ -968,6 +970,9 @@ profile and water are **built, switched off**. Check **R12**; document `rt_refle
 - **Offline (3840 x 2160 targets, DLSS quality):** 0.23 to 0.65 ms.
 - **Why not used:** it was never run in the game, it changes surfaces the game leaves matt, and it hands Ray
   Reconstruction half-resolution rays.
+- **With path tracing (2026-12-29):** run in the game at one ray a pixel, hits lit by paths. Its raw rays brought soft dots that
+  flicker on dark metal and wood; `F4RHI_RTREFLECT_RARE` (default 1) averages the rare bright samples apart, for this
+  profile with and without path tracing (`rt_path.md` section 3).
 
 #### The lite profile
 
@@ -1241,6 +1246,12 @@ DLSS before post-processing, motion-vector corrections and frame generation are 
   - Sanctuary at noon and the Dugout Inn: mean brightness within 0.1 % and 1.3 %, less change between pictures.
   - The light cut this way follows a lamp switched on or off over up to 96 frames, not at once.
   - `F4RHI_RR_GIRARE_K`, `_HISTORY` and `_FILTER` change the three numbers while the game runs.
+  - **With more than one bounce ray** (`F4RHI_RTQUALITY` high and ultra, `F4RHI_GI_SPP`) lamps are found that many times
+    more often. Leaving out the two brightest neighbours is then not enough: the others raise the mean until nothing
+    counts as rare, and faint soft specks stood on the dark walls of Vault 88. So the neighbours above the limit are left
+    out as well and the mean is taken again, twice. Small bright tops counted in one settled view there, texture detail
+    included: one ray 1010 to 1090; four rays 1330 before, 1060 after; 16 rays 2420 before, 1120 after. One ray runs
+    as before.
 - **Open:** the knee on its own.
 
 #### DLSS before post-processing (`F4RHI_DLSS_HDR=1`; built, switched off)
@@ -1509,16 +1520,41 @@ Notes:
 
 ### 3.13 In-game Display options
 
-**State: in the play configuration** (`F4RHI_OPTIONS_INGAME=1`). The rows themselves have not been seen by a test
-(no test sends input) and were not yet confirmed by the project's owner when this was written. Document `options_menu.md`; code
+**State: in the play configuration** (`F4RHI_OPTIONS_INGAME=1`). Seen in the game's own menu on Steam 1.11.240 by a test
+that goes through it with a pretend controller (`pad` in the `F4RHI_CONSOLE` list). Document `options_menu.md`; code
 `rhi/options/`.
 
 - **Asked for as:** most of the project's options and features as switches in the game's own options menu.
-- **The store:** the table of [2.3](#23-the-options-system-and-its-precedence), 53 rows, 39 of them in the menu. Among the *live* ones (applied
-  at once) are god-ray strength, fitting-shadow distance, fill-light level, caster range, first-person body shadow,
+- **The store:** the table of [2.3](#23-the-options-system-and-its-precedence), 54 rows, 40 of them in the menu. Among the *live* ones (applied
+  at once) are ray tracing quality, god-ray strength, fitting-shadow distance, fill-light level, caster range, first-person body shadow,
   Pip-Boy light, indoor light bounces, the colour rows, frame cap, water waves, the fog rows, grass distance, the three fields of view, and the four
   screen fixes. Those marked "(restart)" take effect at the next start. Changes are written to
   `f4rhi.ini` one second after the last change.
+- **Ray tracing quality (`F4RHI_RTQUALITY`):** the overall setting, first of our rows. Up to Ultra it sets only what has no
+  row of its own, the rays a pixel, so it does not work against another row; Standard is the picture and the speed from before
+  it. Path tracing also runs the reflections, whether the row "Reflections" says Off or On (Lite stays lite),
+  and the row for indoor light bounces has no effect under it.
+  Measured at 3024 x 1898 with DLSS Quality and Ray Reconstruction on an RTX 4090. Error: the average difference, in
+  stops, from the same view with 16 bounce, 16 sun and 4 lamp rays, over what holds still in it, a few frames after a
+  sudden turn, when little of the last frames can be used.
+
+  | Step | Bounce rays | Lamp rays | Error in Vault 88 | Error in the Dugout Inn | Frame: Vault 88 / Sanctuary, noon / Dugout Inn |
+  |---|---|---|---|---|---|
+  | Standard | 1 | 1 | 0.052 | 0.027 | 7.2 / 8.3 / 6.6 ms |
+  | High | 2 | 4 | 0.039 | 0.015 | 8.6 / 9.6 / 7.7 ms |
+  | Ultra | 4 | 4 | 0.029 | 0.015 | 10.7 / 12.3 / 8.6 ms |
+  | Path tracing | 2, up to 8 bounces each | 4 | — | — | 12.3 / 12.6 / 10.8 ms |
+
+  **Path tracing** has no error in the table because its light is another one: every bounce is traced where the other steps use a
+  stand-in, and glossy surfaces reflect. It costs most where much is glossy: Vault 111 7.8 to 15.2 ms, Mass Fusion 10.0 to
+  23.8 ms. What it does, what it leaves out and how it was checked: `rt_path.md`.
+
+  Outdoors at noon the gain of High and Ultra is small: 0.040, 0.039 and 0.037 after a turn with every step held to 60 frames a second. With
+  a higher limit Ultra can be the worst of the three there for a moment, since fewer of its longer frames fit into the
+  same time. With the view held still the errors are small at every step (0.004 to 0.025). Left out because nothing was
+  gained: more sun rays (four cost 1.2 ms outdoors) and more steps for the sun's shafts. More than one
+  lamp ray needs Ray Reconstruction; our own denoisers take one (`rt_lights.hlsl`, `trace`).
+  More bounce rays needed a change to the white-spot fix, or they brought faint specks back ([3.10](#310-dlss-ray-reconstruction-hdr-reflex)).
 - **The rows in the game's menu:**
   - `SendDisplayOptions` 0x140bc2040 builds the list for Settings > Display. After its own 17 rows it appends ours,
     asking `F4RHI_OptionsMenuRow` for each, with the same interface calls the Audio tab uses. Their order is
@@ -1718,7 +1754,7 @@ are missing from it.
 | `F4RHI_GI_COLOUR` | 0 to 100 | 50 | 55 | live | Bounced light: 100 its own colour, 0 the hue of the game's ambient |
 | `F4RHI_FAR_COLOUR` | 0.5 to 1.5 | 1.25 | — | live | Saturation of distant sunlit surfaces |
 | `F4RHI_DLSS_RR_FIREFLY`, `F4RHI_DLSS_RR_KNEE` | k; 0..1 | 0 (off); unset (the old curve) | — | — | Limit on single bright pixels of the model's input (darkens; rejected); gentler round-trip curve (not measured) |
-| `F4RHI_DLSS_RR_DUMP` | 1 | 0 | — | — | Diagnostic: writes the model's inputs and output of one frame at each named shot |
+| `F4RHI_DLSS_RR_DUMP`, `_DUMP_LEAN` | 1 | 0 | — | — | Diagnostic: writes the model's inputs and output of one frame at each named shot (lean: only the lit picture before and after) |
 | `F4RHI_RR_GIHALF` | 1 / 2 | 0 | — | — | Indirect light on a half grid under Ray Reconstruction |
 | `F4RHI_RR_GIRARE` | 0 / 1 | 1 | — | — | Rare bright samples of the indirect light are averaged apart under Ray Reconstruction (no flickering white spots in dark rooms) |
 | `F4RHI_RR_GIRARE_K`, `_HISTORY`, `_FILTER` | 1 up; 1 to 250; 0 to 7 | 4; 96; 6 | — | — | Tuning of it: what counts as rare, frames and filter steps averaged over |
@@ -1776,6 +1812,8 @@ are missing from it.
 | `F4RHI_SHADOWS` | 1 | 0 | 1 (ini) | restart | Ray-traced sun shadows in place of shadow maps |
 | `F4RHI_SOFTSHADOWS` | 1 | 0 | 1 (ini) | restart | Sun shadows soften with distance |
 | `F4RHI_SUNCASCADES` | bit mask (0x5f) | 0 | 95 (ini) | restart | Which of the game's cascade work is left out |
+| `F4RHI_RTQUALITY` | `standard` / `high` / `ultra` / `path` | `standard` | — | live | Rays a pixel for bounced light and lamps: 1 and 1, 2 and 4, 4 and 4; `path`: 2 and 4 with up to 8 bounces, and reflections ([3.13](#313-in-game-display-options)) |
+| `F4RHI_PATH_BOUNCES`, `_PATH_REFLECT`, `_PATH_GAIN` | 1 to 32; 0 / 1; 0 to 4 | 8 with `path`, else 1; 1; 1 | — | — | Tests of path tracing: most bounces, reflections with it, factor on the later bounces (`rt_path.md`) |
 | `F4RHI_SUNRADIUS`, `F4RHI_RTSPP`, `F4RHI_BACKSUN` | degrees, 1..16, 0 / 1 / 2 | 0.27, 1, on | — | — | Sun size, rays a pixel, sunward trace of back faces |
 | `F4RHI_CONTACTSHADOWS` | 1 | 0 | 1 (launcher) | — | Depth-buffer march where things touch |
 | `F4RHI_CONTACTSHADOWS_LEN`, `_REACH` | floats | 0, 1000 | — | — | March length and reach |
@@ -1807,7 +1845,7 @@ are missing from it.
 |---|---|---|---|---|---|
 | `F4RHI_GI` | 0 / 1 / `restir` | 0 | 1 (ini) | restart (menus offer 0, 1) | One bounce of traced indirect light |
 | `F4RHI_GI_RESTIR` | 1 | 0 | — | — | Same as `F4RHI_GI=restir` |
-| `F4RHI_GI_SPP`, `_GI_BLEND`, `_GI_AMBSCALE`, `_GI_FLOOR`, `_GI_SUN` | numbers | 1, 1, 1 (0.9), auto, auto | — | — | Indirect pass tuning |
+| `F4RHI_GI_SPP`, `_GI_BLEND`, `_GI_AMBSCALE`, `_GI_FLOOR`, `_GI_SUN` | numbers | as `F4RHI_RTQUALITY`, 1, 1 (0.9), auto, auto | — | — | Indirect pass tuning |
 | `F4RHI_GI_LIGHTS`, `_GI_EMISSIVE`, `_GI_ALBEDO`, `_GI_LIT`, `_GI_BACKFACE` | numbers | 2, 1.0, 0.5, 0, 0 | — | — | What hits are lit by, and their colour |
 | `F4RHI_GI_BOUNCES` | N / `all` | 1 | — | — | Further bounces (2 or more switch the cache on) |
 | `F4RHI_GI_INDOORS` | 0 / 1 / 2 | 0 | — | live | Interiors only: further bounces added (2: brighter) |
@@ -1850,7 +1888,8 @@ Defaults are given as full profile / lite profile where they differ.
 |---|---|---|---|---|---|
 | `F4RHI_RTREFLECT` | 0 / 1 / `lite` | 0 | 0 (ini; `lite` until the last day) | restart | Ray-traced reflections; shelved (3.7) |
 | `F4RHI_RTREFLECT_STEADY`, `F4RHI_RTREFLECT_SOFTGATE` | 1; 1 | 0; 0 | — | — | One-ray samples limited and history kept while standing; gloss gate filtered over the surface (3.7) |
-| `F4RHI_RTREFLECT_RES` | 1 / 2 / 4 | 2 / 4 | — | — | One ray per N x N pixels |
+| `F4RHI_RTREFLECT_RARE` | 0 / 1 | 1 | — | — | Rare bright reflection samples are averaged apart (no soft flickering dots in dark rooms); not with lite |
+| `F4RHI_RTREFLECT_RES` | 1 / 2 / 4 | 2 / 4; 1 with path tracing | — | — | One ray per N x N pixels |
 | `F4RHI_RTREFLECT_GLOSS` | 0..1 | 0.3 / 0.4 | — | — | Least gloss traced |
 | `F4RHI_RTREFLECT_RAYLEN`, `_MAXDIST` | units | 16384 / 4096; ? / 8192 | — | — | Ray length; distance from the camera traced |
 | `F4RHI_RTREFLECT_MISSKEEP`, `_ENVONLY`, `_GROUND`, `_SHADED` | 0 / 1; 0..1 | 0 / 1; 0 / 1; 1 / 0; 1 / 0.5 | — | — | Misses keep the cube map; cube-mapped surfaces only; ground traced; share an off-screen hit takes |
@@ -1968,10 +2007,10 @@ Defaults are given as full profile / lite profile where they differ.
 
 | Fault | What is known |
 |---|---|
-| Pinpricks and a slow warble on dark surfaces under Ray Reconstruction, most visible on dark metal indoors | Rare bright one-ray samples of the indirect light; since 2026-12-29 averaged apart (`F4RHI_RR_GIRARE`), checked in Vault 88. The museum view it was first seen in has not been looked at again ([3.10](#310-dlss-ray-reconstruction-hdr-reflex)) |
+| Pinpricks and a slow warble on dark surfaces under Ray Reconstruction, most visible on dark metal indoors | Rare bright one-ray samples of the indirect light; since 2026-12-29 averaged apart (`F4RHI_RR_GIRARE`), checked in Vault 88. The museum view it was first seen in has not been looked at again. The reflections had the same fault, cured the same way (`F4RHI_RTREFLECT_RARE`) ([3.10](#310-dlss-ray-reconstruction-hdr-reflex)) |
 | Rusty car wrecks are not reflective | Their bodies are not traced at any gate tried; a rule for vehicle bodies is needed (3.7). Reflections are off by default |
 | One cost check of the lamp test (`lights_test` at 3840 x 2160) fails | It belongs to `F4RHI_PIPBOYLIGHT_RAYS=2`, which is off: the option costs more than it saves in the test room (0.37 against 0.30 ms) |
-| Two lines of the offline reflection test (`refl_test`) fail | Far wall panel 950 of 1,290 pixels; floor around a car roof 1,518 of 250,735. A fix made a third line fail in the lite run; reverted, waiting (3.7) |
+| Two lines of the offline reflection test (`refl_test`) fail | Far wall panel 950 of 1,290 pixels (it depends on the frame numbers the check gets: 1,195, a pass, since check 14 runs before it, on the same code); floor around a car roof 1,518 of 250,735. A fix made a third line fail in the lite run; reverted, waiting (3.7) |
 | Black shapes on the ground seen up close by the project's owner | Never reproduced in a test picture; the ground change of 3.7 removes one candidate; the owner's confirmation is open |
 | Picture brighter under Ray Reconstruction than with the own denoiser | Cause open (3.10) |
 | Shadows of people who move outside the view move in steps of three frames | Their poses are kept current a third at a time ([3.4](#34-sun-shadows)); more often costs more |

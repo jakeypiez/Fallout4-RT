@@ -40,6 +40,7 @@ cbuffer RtCb : register(b0)
     float  g_lsSpatialRadius; uint g_lsMaxM;       float g_lsSnap;      float g_lsBodySize;
     float  g_pad1;          float g_contactLen; float g_contactReach; float g_pad2;   // g_pad1: free (rt_test.hlsl: its stand-in bump amount). RT_FLAG_CONTACT: the march's length in units (0: 1.25 x the ray's start offset at the pixel) and how far from the camera pixels get one. g_pad2: free
     // spatial reuse: how far a neighbour may be, in pixels; most frames a reservoir counts for; a denoised share above 1 - snap is 1; the source radius the player's own body is shadowed with (0: as everything else)
+    uint   g_pathBounces;   float g_pathGain;  float g_pad3; float g_pad4;   // path tracing (rt_path.hlsli): the most bounces a path makes (0, 1: off, one bounce and its stand-ins); a look control: times the light of bounces 2 and up (1: as traced)
 };
 cbuffer PassCb : register(b1) { uint p_a, p_b, p_c, p_d; }   // per dispatch; meaning in each shader
 

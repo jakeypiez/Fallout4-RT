@@ -28,8 +28,9 @@ struct ReflCb {                    // rt_reflect.hlsl: ReflCb
     UINT  waterCount; float waterReach, waterGain, waterMaxDist;
     float waterMin[3], waterCap;
     float waterMax[3], pad2;
+    UINT  rareHistory; float rareBlur, pad3[2];
 };
-static_assert(sizeof(ReflCb) == 240, "ReflCb must match rt_reflect.hlsl");
+static_assert(sizeof(ReflCb) == 256, "ReflCb must match rt_reflect.hlsl");
 enum { P_TRACE, P_TEMPORAL, P_ATROUS, P_RESOLVE, P_WATER, P_COUNT };
 enum : UINT { REFL_REUSE = 1, REFL_SKYCUBE = 2, REFL_ENVONLY = 4, REFL_NOVIRTUAL = 8, REFL_W_VANILLA = 16, REFL_W_GGX = 32, REFL_ENVMAP = 64, REFL_MISSKEEP = 128, REFL_PICK = 256, REFL_W_ENVSCALE = 512, REFL_SOFTGATE = 4096, REFL_STEADY = 8192, REFL_WATER = 1024, REFL_NOGROUND = 2048 };
 enum { kCbSlots = 64, kCbHalf = 768, kCbSize = 2 * kCbHalf };   // a slot: RtCb, then ReflCb (768 as rt_passes.cpp's slot: rtp::Constants is 576 bytes since the merge with w3-rtscale and w3-lights)
@@ -87,7 +88,7 @@ bool Reflections::Init(ID3D12Device5* device, UINT width, UINT height, UINT maxM
     inc_ = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     root_.Reset(); heap_.Reset(); cb_.Reset(); dummy_.Reset(); blueUpload_.Reset(); waterBuf_.Reset(); waterAt_ = nullptr; waterMade_ = waterBound_ = false; waterNow_ = 0; cbAt_ = nullptr; blueSent_ = false; reset_ = true; pass_ = cur_ = 0;
     for (auto& p : pso_) p.Reset();
-    for (Tex* t : { &blue_, &raw_, &geo_[0], &geo_[1], &hist_[0], &hist_[1], &mom_[0], &mom_[1], &filt_[0], &filt_[1], &result_, &wraw_, &wgeo_ }) t->r.Reset();
+    for (Tex* t : { &blue_, &raw_, &geo_[0], &geo_[1], &hist_[0], &hist_[1], &mom_[0], &mom_[1], &filt_[0], &filt_[1], &result_, &wraw_, &wgeo_, &rare_, &rareHist_[0], &rareHist_[1], &rareMom_[0], &rareMom_[1], &rareFilt_[0], &rareFilt_[1] }) t->r.Reset();
 
     // the layout rt_common.hlsli declares (as rtp::Passes'), and this pass's own: constants b3, textures t20..t23
     D3D12_DESCRIPTOR_RANGE pass[3] = {}, mat = {};
@@ -177,7 +178,7 @@ void Reflections::Bind(ID3D12GraphicsCommandList4* list)
 }
 
 // own[0..5] are t8..t13; t4 the blue noise, t5..t7 and t20..t23 the caller's textures.
-void Reflections::Dispatch(ID3D12GraphicsCommandList4* list, int pipeline, const char* name, UINT w, UINT h, Tex* const own[6], Tex* const uav[3], UINT a)
+void Reflections::Dispatch(ID3D12GraphicsCommandList4* list, int pipeline, const char* name, UINT w, UINT h, Tex* const own[6], Tex* const uav[3], UINT a, UINT b)
 {
     const Frame& f = frame_.scene;
     ID3D12Resource* srv[kSrvs] = { blue_.r.Get(), f.depth, f.normal, f.motion, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, frame_.material, frame_.prevColor, frame_.skyCube, frame_.envmap,
@@ -186,7 +187,7 @@ void Reflections::Dispatch(ID3D12GraphicsCommandList4* list, int pipeline, const
     for (int i = 0; i < 6; ++i) if (own[i]) { Use(list, *own[i], kRead); srv[4 + i] = own[i]->r.Get(); }
     for (int i = 0; i < kUavs; ++i) if (uav[i]) { Use(list, *uav[i], kWrite); out[i] = uav[i]->r.Get(); }
     Tables(list, srv, out);
-    const UINT k[4] = { a, 0, 0, reset_ ? 1u : 0u };
+    const UINT k[4] = { a, b, 0, reset_ ? 1u : 0u };
     list->SetPipelineState(pso_[pipeline].Get());
     list->SetComputeRoot32BitConstants(1, 4, k, 0);
     list->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
@@ -265,6 +266,7 @@ void Reflections::Prepare(ID3D12GraphicsCommandList4* list, const ReflectFrame& 
     r.envGain = s.envGain;
     r.glossMin = s.glossMin; r.glossFade = s.glossFade; r.strengthMin = s.strengthMin; r.alphaCap = (std::max)(0.001f, s.alphaCap);
     r.rayLength = s.rayLength; r.clampLuma = s.clampLuma; r.hitAmbient = s.hitAmbient; r.blurPixels = s.blurPixels;
+    r.rareHistory = (std::max)(1u, s.rareHistory); r.rareBlur = s.rareBlur;
     r.clampK = s.clampK; r.sigma = s.sigma; r.virtualAlpha = s.virtualAlpha; r.lobeBlur = s.lobeBlur; r.farScreen = s.farScreen;
     if (frame_.skyCube) r.skyMips = (float)(frame_.skyCube->GetDesc().MipLevels - 1);
     {   // the angle between two neighbouring traced pixels at the picture's centre
@@ -291,10 +293,30 @@ void Reflections::Run(ID3D12GraphicsCommandList4* list, const ReflectFrame& fram
 {
     Prepare(list, frame);
     const UINT ratio = ratioMade_, rw = rw_, rh = rh_;
+    // Settings::rare (rt_reflect.hlsl, "rare light"). With the raw trace handed over, this file's own accumulation and filter are
+    // free and hold the rare light alone; beside the own denoiser it gets textures of its own, made when first needed.
+    const bool raw = !settings.denoise; bool rare = settings.rare && !external && (raw || !settings.missKeep);
+    if (rare) {
+        const UINT w = (UINT)raw_.r->GetDesc().Width, h = raw_.r->GetDesc().Height; const DXGI_FORMAT F = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        rare = rare_.r || MakeTex(rare_, w, h, F);
+        for (int i = 0; i < 2 && rare && !raw; ++i) rare = (rareHist_[i].r || MakeTex(rareHist_[i], w, h, F)) && (rareMom_[i].r || MakeTex(rareMom_[i], w, h, DXGI_FORMAT_R16G16_FLOAT)) && (rareFilt_[i].r || MakeTex(rareFilt_[i], w, h, F));
+    }
+    Tex* const rHist = raw ? hist_ : rareHist_; Tex* const rMom = raw ? mom_ : rareMom_; Tex* const rFilt = raw ? filt_ : rareFilt_;
+    const int mode = (rare ? 1 : 0) | (raw ? 2 : 0); if (mode != rareMode_) { reset_ = true; rareMode_ = mode; }   // (the textures hold something else now)
     const UINT cu = cur_ & 1, pr = cu ^ 1;
     { Tex* srv[6] = {}; Tex* uav[3] = { &raw_, &geo_[cu], nullptr }; Dispatch(list, P_TRACE, "reflect trace", tw_, th_, srv, uav, 0); }
     if (waterNow_) { Tex* srv[6] = {}; Tex* uav[3] = { &wraw_, &wgeo_, nullptr }; Dispatch(list, P_WATER, "reflect water", tw_, th_, srv, uav, 0); }
-    Tex* out = &raw_; bool own = settings.denoise;
+    Tex* smooth = nullptr;
+    if (rare) {
+        { Tex* srv[6] = { &geo_[cu], nullptr, &raw_, nullptr, nullptr, nullptr }; Tex* uav[3] = { &rare_, nullptr, nullptr }; Dispatch(list, P_ATROUS, "reflect rare split", tw_, th_, srv, uav, 0, 1); }
+        { Tex* srv[6] = { &geo_[cu], &geo_[pr], &raw_, &rHist[pr], &rMom[pr], &rare_ }; Tex* uav[3] = { &rHist[cu], &rMom[cu], &rFilt[0] };
+          Dispatch(list, P_TEMPORAL, "reflect rare temporal", tw_, th_, srv, uav, 0, 2); }
+        const UINT n = (std::min)(settings.rareAtrous, 6u);
+        for (UINT i = 0; i < n; ++i) { Tex* srv[6] = { &geo_[cu], nullptr, &rFilt[i & 1], &raw_, nullptr, nullptr }; Tex* uav[3] = { &rFilt[(i & 1) ^ 1], nullptr, nullptr };
+            Dispatch(list, P_ATROUS, "reflect rare filter", tw_, th_, srv, uav, 1u << i, 2); }
+        smooth = &rFilt[n & 1];
+    }
+    Tex* out = rare ? &rare_ : &raw_; bool own = settings.denoise;
     if (settings.denoise && external) {
         Use(list, raw_, kRead); Use(list, geo_[cu], kRead); Use(list, filt_[0], kWrite);
         const ReflectSignal sig = { raw_.r.Get(), geo_[cu].r.Get(), filt_[0].r.Get(), ratio, tw_, th_ };
@@ -302,8 +324,8 @@ void Reflections::Run(ID3D12GraphicsCommandList4* list, const ReflectFrame& fram
         Bind(list);
     }
     if (own) {
-        { Tex* srv[6] = { &geo_[cu], &geo_[pr], &raw_, &hist_[pr], &mom_[pr], nullptr }; Tex* uav[3] = { &hist_[cu], &mom_[cu], &filt_[0] };
-          Dispatch(list, P_TEMPORAL, "reflect temporal", tw_, th_, srv, uav, 0); }
+        { Tex* srv[6] = { &geo_[cu], &geo_[pr], &raw_, &hist_[pr], &mom_[pr], rare ? &rare_ : nullptr }; Tex* uav[3] = { &hist_[cu], &mom_[cu], &filt_[0] };
+          Dispatch(list, P_TEMPORAL, "reflect temporal", tw_, th_, srv, uav, 0, rare ? 4 : 0); }
         const UINT n = (std::min)(settings.atrous, 5u);
         for (UINT i = 0; i < n; ++i) {
             static const char* const names[5] = { "reflect atrous 0", "reflect atrous 1", "reflect atrous 2", "reflect atrous 3", "reflect atrous 4" };
@@ -313,11 +335,11 @@ void Reflections::Run(ID3D12GraphicsCommandList4* list, const ReflectFrame& fram
         out = &filt_[n & 1];
     }
     if (waterNow_) { Use(list, wraw_, kRead); Use(list, wgeo_, kRead); waterBound_ = true; }
-    { Tex* srv[6] = { &geo_[cu], nullptr, out, &raw_, own ? &hist_[cu] : nullptr, own ? &mom_[cu] : nullptr }; Tex* uav[3] = { &result_, nullptr, nullptr };
-      Dispatch(list, P_RESOLVE, "reflect resolve", rw, rh, srv, uav, own ? 1u : 0u); }   // (1: t_d holds this frame's moments)
+    { Tex* srv[6] = { &geo_[cu], nullptr, out, &raw_, rare ? smooth : own ? &hist_[cu] : nullptr, rare ? &rMom[cu] : own ? &mom_[cu] : nullptr }; Tex* uav[3] = { &result_, nullptr, nullptr };
+      Dispatch(list, P_RESOLVE, "reflect resolve", rw, rh, srv, uav, rare ? 2u : own ? 1u : 0u); }   // (1: t_d holds this frame's moments; 2: t_c the rare light, t_d its moments)
     waterBound_ = false;
     Use(list, result_, kRead); Use(list, raw_, kRead); Use(list, geo_[cu], kRead); Use(list, hist_[cu], kRead);
-    ++cur_; reset_ = !own;   // (without this file's accumulation there is no history to continue from)
+    ++cur_; reset_ = !own && !rare;   // (without this file's accumulation there is no history to continue from)
 }
 
 }

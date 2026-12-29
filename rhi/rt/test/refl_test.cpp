@@ -165,7 +165,7 @@ static std::vector<Object> objects; static std::vector<UINT> triAttr;
 static ComPtr<ID3D12Resource> instanceDescs, tlas, tlasScratch, instBuffer, attrBuffer, lightBuffer, gridBuffer; static D3D12_RAYTRACING_INSTANCE_DESC* descAt;
 static std::vector<ComPtr<ID3D12Resource>> keep; static UINT tlasFor = 0;
 static std::vector<UINT> gridData; static rtp::Constants gridConstants; static UINT lightsSet = 0;
-enum { I_MIRROR, I_GLOSSY, I_WALL, I_PANEL, I_RED, I_GLOW, I_BLUE, I_YELLOW, I_ROUGH, I_BODY, I_ROOF, I_DARK, I_COUNT };   // (the last three are off but in check 13)   // instance indices
+enum { I_MIRROR, I_GLOSSY, I_WALL, I_PANEL, I_RED, I_GLOW, I_BLUE, I_YELLOW, I_ROUGH, I_BODY, I_ROOF, I_DARK, I_LAMP, I_COUNT };   // (the last four are off but in checks 13 and 14)   // instance indices
 static const V3 kToSun = Norm({ -0.5f, -0.3f, 0.81f });
 
 static void Quad(Object& o, V3 a, V3 b, V3 c, V3 d, V3 facing)   // wound so that its normal points along `facing`
@@ -221,6 +221,8 @@ static void BuildScene(UINT clutter)
     { Object& o = Add(0.3f, 0.3f, 0.3f, 0.1f, 0.2f); Box(o, { 150, -150, 45 }, { 90, 45, 45 }); o.on = false; }
     { Object& o = Add(0.05f, 0.05f, 0.06f, 0.9f, 1.0f); Quad(o, { 60, -195, 90.5f }, { 240, -195, 90.5f }, { 240, -105, 90.5f }, { 60, -105, 90.5f }, { 0, 0, 1 }); o.on = false; }
     { Object& o = Add(0.02f, 0.02f, 0.02f, 0.0f, 0.2f); Box(o, { 225, 60, 400 }, { 75, 8, 400 }); o.on = false; }
+    // check 14's lamp: small, bright and warm, over the glossy half of the floor
+    { Object& o = Add(0, 0, 0, 0.0f, 0.0f); Box(o, { 220, 60, 200 }, { 5, 5, 5 }); o.inst.emissive[0] = 16; o.inst.emissive[1] = 8; o.inst.emissive[2] = 2; o.on = false; }
     for (Object& o : objects) BuildBlas(o);
     if (clutter) {
         unsigned seed = 4242; auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return (float)(seed >> 8) / 16777216.0f; };
@@ -311,7 +313,7 @@ static ComPtr<ID3D12QueryHeap> queryHeap; static ComPtr<ID3D12Resource> queryBuf
 static std::map<std::string, double> passMs; static std::vector<std::string> passOrder; static int timedFrames = 0;
 static UINT frameIndex = 0;
 
-struct Opt { bool reuse = true, cube = true, sun = true; V3 shift = { 0, 0, 0 }, shiftWas = { 0, 0, 0 }; int jitterSign = 1; int mode = 0; };   // jitterSign: -1 hands the pass the jitter with the wrong sign
+struct Opt { bool reuse = true, cube = true, sun = true; V3 shift = { 0, 0, 0 }, shiftWas = { 0, 0, 0 }; int jitterSign = 1; int mode = 0; float dim = 1; };   // jitterSign: -1 hands the pass the jitter with the wrong sign
 static rtp::ReflectFrame MakeFrame(const Camera& cam, const Camera& prev, const Opt& o)
 {
     rtp::ReflectFrame rf; rtp::Frame& f = rf.scene; f.depth = gDepth.Get(); f.normal = gNormal.Get(); f.motion = gMotion.Get();
@@ -320,7 +322,8 @@ static rtp::ReflectFrame MakeFrame(const Camera& cam, const Camera& prev, const 
     for (int i = 0; i < 16; ++i) { c.clipToWorld[i] = (float)cam.clipToWorld[i]; c.worldToPrevClip[i] = (float)prev.unjittered[i]; c.viewToWorld[i] = cam.viewToWorld[i]; }
     memcpy(c.cameraPos, &cam.eye, 12); memcpy(c.prevCameraPos, &prev.eye, 12); c.depthMin = kDepthMin; c.frame = frameIndex;
     memcpy(c.toSun, &kToSun, 12); c.sunTanRadius = 0.005f; c.sunColor[0] = 3.0f; c.sunColor[1] = 2.8f; c.sunColor[2] = 2.5f; c.flags = o.sun ? rtp::FLAG_SUN : 0;
-    const float ambT[4] = { 0.25f, 0.32f, 0.45f, 1 }, ambZ[4] = { 0.10f, 0.12f, 0.15f, 0 }; memcpy(c.ambT, ambT, 16); memcpy(c.ambZ, ambZ, 16);
+    const float ambT[4] = { 0.25f, 0.32f, 0.45f, 1 }, ambZ[4] = { 0.10f, 0.12f, 0.15f, 0 }; memcpy(c.ambT, ambT, 16);
+    for (int i = 0; i < 3; ++i) { c.ambT[i] *= o.dim; } memcpy(c.ambZ, ambZ, 16);
     c.size[0] = (float)RW(); c.size[1] = (float)RH(); c.invSize[0] = 1.0f / RW(); c.invSize[1] = 1.0f / RH();
     c.shadowSpp = 1; c.lightCount = lightsSet; c.rayBias = 1.0f; c.shadowRayLength = 1e5f; c.tableTex = ~0u; c.biasGrow = 0.002f; c.biasMax = 4; c.lightEven = 0.25f;
     memcpy(c.gridMin, gridConstants.gridMin, sizeof c.gridMin); c.gridInvCell = gridConstants.gridInvCell; memcpy(c.gridDim, gridConstants.gridDim, sizeof c.gridDim);
@@ -500,6 +503,9 @@ int main(int argc, char** argv)
         { refl.settings.denoise = false; Fresh(refl); Time(refl, cam, o, 60); double s = 0; for (auto& p : passMs) s += p.second; printf("        the same (with reuse) without the denoiser: the whole pass %.3f ms\n", s); refl.settings.denoise = true; }
         { refl.settings.glossMin = 0.7f; Fresh(refl); Time(refl, cam, o, 60); PrintTimes("DLSS quality, gloss threshold 0.7 (the glossy half of the floor no longer traced)", refl); refl.settings.glossMin = 0.3f; }
         Fresh(reflFull); Time(reflFull, cam, o, 60); t[2] = PrintTimes("DLSS quality, one ray a rendered pixel", reflFull);
+        { reflFull.settings.denoise = false; reflFull.settings.rare = true; Camera down = cam; down.eye = { 0, -260, 260 }; down.target = { 0, 60, 0 }; down.Update();
+          Fresh(reflFull); Time(reflFull, cam, o, 60); PrintTimes("DLSS quality, one ray a rendered pixel, raw with the rare light taken apart (as path tracing runs it)", reflFull);
+          Fresh(reflFull); Time(reflFull, down, o, 60); PrintTimes("the same, looking down at the floor", reflFull); reflFull.settings.denoise = true; reflFull.settings.rare = false; }
         gScale = 1; cam.Update(); Fresh(reflFull); Time(reflFull, cam, o, 60); t[3] = PrintTimes("native, one ray a rendered pixel", reflFull);
         { Camera down = cam; down.eye = { 0, -260, 260 }; down.target = { 0, 60, 0 }; double w[2];
           gScale = 1; down.Update(); Fresh(refl); Time(refl, down, o, 60); w[0] = PrintTimes("native, looking down at the floor (every pixel a smooth or glossy surface), half-resolution tracing", refl);
@@ -673,6 +679,41 @@ int main(int argc, char** argv)
           Expect(bad[0] == 0 && bad[1] == 0, "a box that gives off infinity, mirrored in the floor: result pixels that are not numbers %ld (hits from last frame's picture) and %ld (hits lit by the pass); pixels that replace the cube map with exactly nothing %ld and %ld", bad[0], bad[1], gone[0], gone[1]); }
         reflLite.settings.ground = true; LiteSettings(false); gScale = 1; cam.Update();
     };
+    // ---- 14. rare light -----------------------------------------------------------------------------------------------------
+    // A dark room (no sun, a thousandth of the ambient) with one small lamp over the glossy floor: a ray in some hundreds meets it.
+    auto rareChecks = [&]() {
+        printf("\n14. Rare light (ReflectSettings::rare), the raw trace handed over: a dark room with one small lamp over the glossy floor, still view, jittered\n");
+        gScale = 1; cam.Update(); Opt dark = base; dark.reuse = false; dark.cube = false; dark.sun = false; dark.dim = 0.001f;
+        const bool glow = objects[I_GLOW].on; objects[I_GLOW].on = false; objects[I_LAMP].on = true; const UINT lamps = lightsSet; lightsSet = 0;
+        Img mat; Reference(cam, dark, 64, 0, &mat);
+        for (rtp::Reflections* R : { &reflFull, &refl }) {
+            const char* name = R == &reflFull ? "one ray a pixel" : "half resolution"; const bool was = R->settings.denoise; R->settings.denoise = false;
+            const Mask floor = [&](int x, int y) { return InstOf(mat, x, y) == I_GLOSSY; };
+            R->settings.rare = false; Fresh(*R); Img raw = MeanResult(*R, cam, dark, 0, 256, true), raw1 = ReadBack(R->Result());
+            R->settings.rare = true;  Fresh(*R); Img early = Settle(*R, cam, dark, 4, true); Img even = MeanResult(*R, cam, dark, 160, 128, true), even1 = ReadBack(R->Result());
+            const Stat s = Compare(even, raw, floor, 8); double off = 0; for (int k = 0; k < 3; ++k) off = (std::max)(off, std::fabs(s.mean[k] / s.refMean[k] - 1));
+            // dots: pixels over ten times what this surface shows there on average (the mean of 9 x 9 pixels of the settled picture)
+            long dots[3] = {}, n = 0; double err1 = 0, err0 = 0, sum1 = 0;
+            for (int y = 8; y < (int)RH() - 8; ++y) for (int x = 8; x < (int)RW() - 8; ++x) { if (!floor(x, y) || !floor(x - 8, y - 8) || !floor(x + 8, y + 8) || !floor(x - 8, y + 8) || !floor(x + 8, y - 8)) continue;
+                double m = 0; for (int j = -4; j <= 4; ++j) for (int i = -4; i <= 4; ++i) m += Lum(even.at(x + i, y + j)); m /= 81; ++n;
+                dots[0] += Lum(raw1.at(x, y)) > 10 * m; dots[1] += Lum(even1.at(x, y)) > 10 * m; dots[2] += Lum(early.at(x, y)) > 10 * m; err1 += std::fabs(Lum(even1.at(x, y)) - m); err0 += std::fabs(Lum(raw1.at(x, y)) - m); sum1 += m; }
+            Expect(s.n > 20000 && off < 0.03, "%s: the light is the same: mean %.5f %.5f %.5f with it taken apart, %.5f %.5f %.5f raw (largest difference of a colour %.2f %%)", name, s.mean[0], s.mean[1], s.mean[2], s.refMean[0], s.refMean[1], s.refMean[2], 100 * off);
+            Expect(dots[0] > 200 && dots[1] <= dots[0] / 200 && dots[2] <= dots[0] / 200, "    pixels over ten times their surroundings in one frame, of %ld: %ld raw, %ld with it, %ld four frames after a cut", n, dots[0], dots[1], dots[2]);
+            Expect(err1 < 0.6 * err0, "    one frame against its surroundings' mean over 128 frames: %.3f of it, raw %.3f (what is left is the ordinary noise of one ray, which is the model's to take out)", err1 / sum1, err0 / sum1);
+            SavePng(out + (R == &reflFull ? "rare_raw.png" : "rare_raw_half.png"), raw1, RW(), RH(), 4); SavePng(out + (R == &reflFull ? "rare_on.png" : "rare_on_half.png"), even1, RW(), RH(), 4);
+            // the pass's own denoiser behind it (no Ray Reconstruction): there a rare sample is a dot over several pixels for as long as the history, so: over twice the surroundings
+            R->settings.denoise = true; long two[2] = {}, m2 = 0; Img own[2], mean[2];
+            for (int k = 0; k < 2; ++k) { R->settings.rare = k != 0; Fresh(*R); mean[k] = MeanResult(*R, cam, dark, 160, 128, true); own[k] = ReadBack(R->Result()); }
+            const Stat t = Compare(mean[1], raw, floor, 8), t0 = Compare(mean[0], raw, floor, 8); double offOwn = 0, off0 = 0; for (int k = 0; k < 3; ++k) { offOwn = (std::max)(offOwn, std::fabs(t.mean[k] / t.refMean[k] - 1)); off0 = (std::max)(off0, std::fabs(t0.mean[k] / t0.refMean[k] - 1)); }
+            for (int y = 8; y < (int)RH() - 8; ++y) for (int x = 8; x < (int)RW() - 8; ++x) { if (!floor(x, y) || !floor(x - 8, y - 8) || !floor(x + 8, y + 8) || !floor(x - 8, y + 8) || !floor(x + 8, y - 8)) continue;
+                double m = 0; for (int j = -4; j <= 4; ++j) for (int i = -4; i <= 4; ++i) m += Lum(even.at(x + i, y + j)); m /= 81; ++m2; for (int k = 0; k < 2; ++k) two[k] += Lum(own[k].at(x, y)) > 2 * m; }
+            Expect(two[1] * 20 < two[0] && offOwn < 0.06, "    with the pass's own denoiser: pixels over twice their surroundings, of %ld: %ld without it, %ld with it; the mean light off by %.2f %% of the raw trace's (without it %.2f %%)", m2, two[0], two[1], 100 * offOwn, 100 * off0);
+            R->settings.rare = false; R->settings.denoise = was; Fresh(*R);
+        }
+        objects[I_GLOW].on = glow; objects[I_LAMP].on = false; lightsSet = lamps;
+    };
+    if (getenv("REFL_RARE_ONLY")) { rareChecks(); printf("\n%s (%d failed; check 14 alone)\n", failures ? "FAILED" : "all checks passed", failures); return failures ? 1 : 0; }
+    rareChecks();
     if (liteOnly) { liteChecks(); waterChecks(); groundChecks(); printf("\n%s (%d failed; the cheap profile's checks alone). Pictures in %s\n", failures ? "FAILED" : "all checks passed", failures, out.c_str()); return failures ? 1 : 0; }
 
     // ---- 1. the estimator: raw rays against the reference (no reuse, no denoiser, sky from the cube map) ----------------

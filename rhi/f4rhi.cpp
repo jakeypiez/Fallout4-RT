@@ -115,6 +115,7 @@ static unsigned long long g_geoStateOnly; static unsigned g_geoMaxTex, g_geoMaxR
 
 // F4RHI_BACKGROUND=1 (test runs while somebody uses the machine): see BackgroundHooks near DllMain. The bridge's own keys are off with it.
 static bool g_background, g_backgroundOnTop;
+static std::atomic<unsigned> g_testPad{ 0 };   // "pad BUTTON" of the F4RHI_CONSOLE list: bit 31: a pretend controller is connected; bits 0..15: its buttons (Bg_XInputGetState)
 static double g_rampLogUntil; static bool g_rampLogStart;   // console entry `ramplog N`
 static SHORT KeyDownState(int vk);
 static bool EnvIs(const char* name, const char* value)
@@ -1127,6 +1128,8 @@ const UINT kAttrPoolUints = 48u << 20;   // 192 MB (64 until 2026-12-25; up to 9
 static bool EnvIs(const char* name, const char* value);
 static bool RtNextRestir() { static int v = -1; if (v < 0) v = EnvIs("F4RHI_GI", "restir") || EnvIs("F4RHI_GI_RESTIR", "1") ? 1 : 0; return v != 0; }   // the indirect light by rtp::RestirGi (everything else of F4RHI_GI=1 as it is)
 static int RtNextFlags() { static int v = -1; if (v < 0) { int f = (EnvIs("F4RHI_SOFTSHADOWS", "1") ? 1 : 0) | (EnvIs("F4RHI_GI", "1") || RtNextRestir() ? 2 : 0); if (EnvIs("F4RHI_LIGHTSHADOWS", "1")) f |= 8; if (EnvIs("F4RHI_RTREFLECT", "1") || EnvIs("F4RHI_RTREFLECT", "lite")) f |= 16; if (f && EnvIs("F4RHI_RTGLASS", "1")) f |= 4; v = f; } return v; }   // 8: the local lights' pass (F4RHI_LIGHTSHADOWS, further down) needs the passes' scene and geometry texture too. 16: reflections (rt\rt_reflect_game.inl; the bit was 8 on branch w3-refl)
+extern "C" { static bool PathReflect(); }   // path tracing is on, and the mirror-like part of the light is traced with it (further down)
+static int RtNextNow() { return RtNextFlags() | (PathReflect() ? 16 : 0); }   // the passes of this frame: reflections run with path tracing whatever F4RHI_RTREFLECT says
 // Light through thin things (docs/port/rt_transmission.md; check R13), only with the rhi\rt passes, off by default:
 // F4RHI_RTTRANSMIT=1 foliage (alpha-tested shapes whose material is a tree's, shader flag 61, or has back-light power; of their triangles those that are sheets, not the skin of a trunk: MarkThin),
 // 2 also two-sided static sheets with back-light power that are not alpha-tested (cloth, shades). A shadow ray that
@@ -4282,6 +4285,7 @@ __declspec(dllexport) void __stdcall F4RHI_Frame(void* rendererData, void* rende
                     PROCESS_MEMORY_COUNTERS_EX pm = {}; pm.cb = sizeof pm; if (K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pm), sizeof pm)) Log("measure %s: process private bytes %.0f MB, working set %.0f MB", meas.name, pm.PrivateUsage / 1048576.0, pm.WorkingSetSize / 1048576.0);
                 }
             }
+            static double padUntil = 0; if (padUntil && real >= padUntil) { padUntil = 0; g_testPad = 0x80000000u; }
             static double profUntil = 0; if (profUntil && now >= profUntil) { profUntil = 0; prof::ask = 2; }
             while (state == 4 && now >= holdUntil && !settling && !waitLoad && !meas.on && !BurstOn() && !g_shotName[0] && !campath::Holding()) {   // (a shot waits a few frames for its jitter step: the list waits with it)
                 if (!next || !*next) { state = 3; Log("console: list finished"); break; }
@@ -4302,6 +4306,9 @@ __declspec(dllexport) void __stdcall F4RHI_Frame(void* rendererData, void* rende
                 else if (!strncmp(c, "env ", 4)) { char* eq = strchr(c, '='); if (eq) { *eq = 0; SetEnvironmentVariableA(c + 4, eq + 1); Log("console: env %s=%s", c + 4, eq + 1); } }   // test: a tuning switch that is read again while the game runs
                 else if (!strncmp(c, "opt ", 4)) {   // test: "opt F4RHI_NAME=VALUE": a live option changed for this run as the menu would, without writing f4rhi.ini
                     char* eq = strchr(c + 4, '='); if (eq) { *eq = 0; SetEnvironmentVariableA(c + 4, eq + 1); const bool took = OptionApply(0, c + 4, eq + 1); Log("console: opt %s = %s%s", c + 4, eq + 1, took ? "" : " (not a live option)"); } }
+                else if (!strncmp(c, "pad ", 4)) {   // "pad down": a button of a pretend controller, a tenth of a second long, to go through the game's menus (F4RHI_BACKGROUND=1 only: nothing else asks Bg_XInputGetState)
+                    static const struct { const char* name; unsigned bit; } k[] = { { "none", 0 }, { "up", 1 }, { "down", 2 }, { "left", 4 }, { "right", 8 }, { "start", 0x10 }, { "back", 0x20 }, { "lb", 0x100 }, { "rb", 0x200 }, { "a", 0x1000 }, { "b", 0x2000 }, { "x", 0x4000 }, { "y", 0x8000 } };
+                    for (const auto& b : k) if (!strcmp(b.name, c + 4)) { g_testPad = 0x80000000u | b.bit; padUntil = real + 100; holdUntil = now + 260; } }
                 else if (!strcmp(c, "pausemenu")) { if (auto* fn = f4addr::Ptr<void(bool)>(f4addr::Get().fnTogglePauseMenu)) fn(false); Log("console: pausemenu: PauseMenu::TogglePauseMenu called"); }
                 else if (!strcmp(c, "loaded")) { waitLoad = true; waitLoadEnd = real + 15000; }   // (a load shorter than a second is not seen: after 15 s the list goes on)
                 else if (!strncmp(c, "dlssdump", 8)) { strncpy_s(g_dlssDump, c[8] == ' ' ? c + 9 : "dlss", _TRUNCATE); }   // DLSS's inputs of the next frame as pictures (F4RHI_DlssGame)
@@ -4309,6 +4316,9 @@ __declspec(dllexport) void __stdcall F4RHI_Frame(void* rendererData, void* rende
                 else if (!strncmp(c, "geo ", 4)) { g_geoHold = atoi(c + 4) == 0; Log("console: draw packets %s", g_geoHold ? "refused from here on" : "taken again"); }
                 else if (!strncmp(c, "split ", 6)) { g_geoSplit = atoi(c + 6); Log("console: draw packets split after %d textures or views", g_geoSplit); }
                 else if (!strncmp(c, "turn ", 5)) holdUntil = now + cullglue::TurnStart(c + 5) * 1000;   // turn FROM TO SECONDS: player.setangle z every frame (culling tests)
+                else if (!strncmp(c, "glide ", 6)) {   // "glide AHEAD RIGHT SECONDS": "step" spread over that time, a walk for tests; the list goes on at once
+                    float p[8] = {}, by[2] = {}, secs = 2; sscanf_s(c + 6, "%f %f %f", &by[0], &by[1], &secs);
+                    if (ReadPlayerPlace(p)) { const float sn = sinf(p[2]), cs = cosf(p[2]); cullglue::GlideStart(p[4], p[5], sn * by[0] + cs * by[1], cs * by[0] - sn * by[1], secs); } }
                 else if (!strcmp(c, "feedtrace")) scenejobs::g_feedMarkCount = 0;   // hitch\scene_jobs.inl
                 else if (!strncmp(c, "spin ", 5)) cullglue::TurnStart(c + 5);   // the same turn, and the list goes on at once ("spin 0 360 6|measure NAME 6")
                 else if (!strncmp(c, "loadprof ", 9)) loadprof::Mark(c + 9);
@@ -5232,7 +5242,7 @@ struct RtNext {
     ComPtr<ID3D11PixelShader> psMask, psAddGi;
     UINT64 ranAt = 0, okAt = 0; int result = 0; UINT frame = 0;
     bool havePrev = false; double prevClip[16] = {}; float prevPosAdjust[3] = {}, prevEye[3] = {};   // last frame: unjittered view-projection (clip = M x scene position), PosAdjust, eye in that frame's scene space
-    float sunRadius = 0.27f, blend = 1, sunScale = 1, ambScale = 1, floorIn = -1; int forceSun = -1; UINT shadowSpp = 1, giSpp = 1; bool debugGi = false;
+    float sunRadius = 0.27f, blend = 1, sunScale = 1, ambScale = 1, floorIn = -1; int forceSun = -1; bool debugGi = false;
     int lightMode = 2; bool useLit = false, backBlack = false, backSun = true, backSheets = false; float biasMax = 16; float thinLayers = 3, thinTint = 1; bool thinDebug = false;
     bool geoNormal = true, rescue = true, jitterExact = false; float prevJitter[2] = {}, jitterMost = 0; UINT renderW = 0, renderH = 0; double recordMs = 0;   // rt_scale.md: jitter in pixels of the rendered rectangle; recordMs: the CPU's part that is the passes themselves
     // local lights at hits: this frame's list and its grid, in two upload buffers
@@ -5520,6 +5530,31 @@ static int GiIndoors()
     char e[16]; at = g_presentIndex; const int now = f4opt::Env("F4RHI_GI_INDOORS", e, sizeof e) ? atoi(e) : 0; const int n = now < 0 || now > 2 ? 0 : now;
     if (n != v) Log("rt passes: indoor light bounces (F4RHI_GI_INDOORS): %s", n == 0 ? "one" : n == 1 ? "every bounce" : "every bounce, the bounced part brightened"); return v = n;
 }
+// F4RHI_RTQUALITY (the menu's "Ray tracing quality"): how many rays a pixel the light is traced with, one setting for all
+// of it. Read again every 30 frames. The sun keeps one ray: four cost 1.2 ms outdoors and changed nothing that could be
+// measured, nor did more steps for the sun's shafts. F4RHI_GI_SPP, F4RHI_RTSPP and F4RHI_LIGHTSHADOWS_SPP, when set,
+// decide each for its own part (tests). The lamps' number counts under Ray Reconstruction only (rtp::Settings::lightsRays).
+// path: path tracing (rt\rt_path.hlsli; docs\port\rt_path.md): the indirect light's rays go on from surface to surface, up to
+// `bounces` of them, in place of the stand-ins for further bounces (last frame's picture, the radiance cache). In the steps
+// below it 1. F4RHI_PATH_BOUNCES (1..32) decides it for tests.
+struct RtRays { UINT gi, sun, lamps, bounces, mirror; };   // mirror: PathReflect()
+static const RtRays& RaysNow()
+{
+    struct Level { const char* name; RtRays rays; }; static const Level k[] = { { "standard", { 1, 1, 1, 1 } }, { "high", { 2, 1, 4, 1 } }, { "ultra", { 4, 1, 4, 1 } }, { "path", { 2, 1, 4, 8 } } };
+    static RtRays now = {}; static UINT64 at = 0; if (now.gi && g_presentIndex - at < 30) return now;
+    at = g_presentIndex; char e[32]; const Level* l = &k[0]; if (f4opt::Env("F4RHI_RTQUALITY", e, sizeof e)) for (const Level& x : k) if (!_stricmp(x.name, e)) l = &x;
+    auto own = [&e](const char* name, UINT level, int most) { const int n = GetEnvironmentVariableA(name, e, sizeof e) ? atoi(e) : 0; return n >= 1 && n <= most ? (UINT)n : level; };
+    const RtRays was = now; now = { own("F4RHI_GI_SPP", l->rays.gi, 16), own("F4RHI_RTSPP", l->rays.sun, 16), own("F4RHI_LIGHTSHADOWS_SPP", l->rays.lamps, 4), own("F4RHI_PATH_BOUNCES", l->rays.bounces, 32) }; now.mirror = now.bounces > 1 && !EnvIs("F4RHI_PATH_REFLECT", "0") ? 1u : 0u;
+    if (memcmp(&was, &now, sizeof now)) Log("rt passes: ray tracing quality (F4RHI_RTQUALITY): %s; rays a pixel: indirect light %u, sun %u, lamps %u; %s", l->name, now.gi, now.sun, now.lamps, now.bounces > 1 ? "path tracing" : "one bounce and its stand-ins");
+    if (memcmp(&was, &now, sizeof now) && now.bounces > 1) Log("rt passes: path tracing: up to %u bounces a path, a sun ray and a lamp ray at each; reflections %s", now.bounces, now.mirror ? "traced with it" : "as F4RHI_RTREFLECT says");
+    return now;
+}
+// Path tracing carries the mirror-like part of the light as well as the diffuse one, so the reflections' pass runs with it
+// whatever F4RHI_RTREFLECT says (0 or 1; lite keeps its cheap profile): one ray a pixel, their hits lit by paths too. The
+// pass is made when it first runs. F4RHI_PATH_REFLECT=0 leaves it out (tests).
+static bool PathReflect() { return (RtNextFlags() & 2) && RaysNow().mirror; }
+// F4RHI_PATH_GAIN: what the light of the second and later bounces is multiplied by (0..4; 1: as traced). Tests.
+static float PathGain() { static const float v = [] { char e[16]; const float f = GetEnvironmentVariableA("F4RHI_PATH_GAIN", e, sizeof e) ? (float)atof(e) : 1.0f; return f >= 0 && f <= 4 ? f : 1.0f; }(); return v; }
 static float GiIndoorsBright() { static const float v = [] { char e[16]; const float f = GetEnvironmentVariableA("F4RHI_GI_INDOORS_BRIGHT", e, sizeof e) ? (float)atof(e) : 2.0f; return f >= 1 && f <= 10 ? f : 2.0f; }(); return v; }
 // The world's local lights for the indirect light's hits (docs/port/rt_next.md 4.4; offsets from the decompiled source,
 // none compared with the running game yet). ShadowSceneNode (the pointer at 0x146721b70): BSTArray<BSLight*> at +0x158
@@ -5626,7 +5661,7 @@ static void Crumb(ID3D12GraphicsCommandList* l, const char* name)
 }
 static int RtNextRun(const game::RendererData* rd, const UINT* rtIds, const UINT* dsIds)
 {
-    int want = RtNextFlags() & (3 | 16); const bool lamps = (RtNextFlags() & 8) != 0;   // 16: reflections (rt_reflect_game.inl). lamps: the geometry texture alone is wanted too (the local lights' pass)
+    int want = RtNextNow() & (3 | 16); const bool lamps = (RtNextFlags() & 8) != 0;   // 16: reflections (rt_reflect_game.inl). lamps: the geometry texture alone is wanted too (the local lights' pass)
     if ((!want && !lamps) || rn.failed || !Bridged() || dv.failed) return 0;
     if (rn.ranAt == g_presentIndex + 1) return rn.result;
     rn.ranAt = g_presentIndex + 1; rn.result = 0;
@@ -5761,8 +5796,6 @@ static int RtNextRun(const game::RendererData* rd, const UINT* rtIds, const UINT
             char e[32];
             if (GetEnvironmentVariableA("F4RHI_SUNRADIUS", e, sizeof e)) rn.sunRadius = (float)atof(e); if (!(rn.sunRadius >= 0 && rn.sunRadius < 10)) rn.sunRadius = 0.27f;
             if (EnvIs("F4RHI_RTDENOISE", "0")) rn.passes.settings.denoise = false;
-            if (GetEnvironmentVariableA("F4RHI_RTSPP", e, sizeof e)) rn.shadowSpp = (UINT)atoi(e); if (rn.shadowSpp < 1 || rn.shadowSpp > 16) rn.shadowSpp = 1;
-            if (GetEnvironmentVariableA("F4RHI_GI_SPP", e, sizeof e)) rn.giSpp = (UINT)atoi(e); if (rn.giSpp < 1 || rn.giSpp > 16) rn.giSpp = 1;
             if (GetEnvironmentVariableA("F4RHI_GI_BLEND", e, sizeof e)) rn.blend = (float)atof(e); if (!(rn.blend >= 0 && rn.blend <= 1)) rn.blend = 1;
             if (GetEnvironmentVariableA("F4RHI_GI_SUNSCALE", e, sizeof e)) rn.sunScale = (float)atof(e); if (!(rn.sunScale >= 0 && rn.sunScale < 100)) rn.sunScale = 1;
             if (GetEnvironmentVariableA("F4RHI_GI_AMBSCALE", e, sizeof e)) rn.ambScale = (float)atof(e); if (!(rn.ambScale >= 0 && rn.ambScale < 100)) rn.ambScale = 1;
@@ -5785,7 +5818,7 @@ static int RtNextRun(const game::RendererData* rd, const UINT* rtIds, const UINT
         }
         rn.passes.ResetHistory(); rn.restir.ResetHistory(); rn.havePrev = false; rn.width = dv.width; rn.height = dv.height;
         Log("rt passes: ready at %ux%u (soft sun shadows %d, indirect light %d, glass %d; sun radius %.2f degrees, denoiser %d, %u + %u rays, attribute pool %s)", dv.width, dv.height,
-            RtNextFlags() & 1, (RtNextFlags() >> 1) & 1, (RtNextFlags() >> 2) & 1, rn.sunRadius, (int)rn.passes.settings.denoise, rn.shadowSpp, rn.giSpp, scene.attrPool ? "made" : "missing");
+            RtNextFlags() & 1, (RtNextFlags() >> 1) & 1, (RtNextFlags() >> 2) & 1, rn.sunRadius, (int)rn.passes.settings.denoise, RaysNow().sun, RaysNow().gi, scene.attrPool ? "made" : "missing");
     }
     // Direct3D 11: normals, motion vectors, the atlas' new tiles, depth; signal
     for (int i = 0; i < 2; ++i) {
@@ -5874,7 +5907,7 @@ static int RtNextRun(const game::RendererData* rd, const UINT* rtIds, const UINT
         if (litNow) ++rn.litFrames;
         memcpy(c.ambX, lr.amb[0], 12); memcpy(c.ambY, lr.amb[1], 12); memcpy(c.ambZ, lr.amb[2], 12); memcpy(c.ambT, lr.amb[3], 12); c.ambT[3] = rn.ambScale;
         c.size[0] = (float)RenderW(); c.size[1] = (float)RenderH(); c.invSize[0] = 1.0f / c.size[0]; c.invSize[1] = 1.0f / c.size[1];
-        c.shadowSpp = rn.shadowSpp; c.giSpp = rn.giSpp; c.lightCount = 0; c.rayBias = 2.0f; c.biasGrow = 0.002f; c.biasMax = rn.biasMax;
+        c.shadowSpp = RaysNow().sun; c.giSpp = RaysNow().gi; c.pathBounces = RaysNow().bounces; c.pathGain = PathGain(); c.lightCount = 0; c.rayBias = 2.0f; c.biasGrow = 0.002f; c.biasMax = rn.biasMax;
         c.giRayLength = c.shadowRayLength = 1e6f; c.giClamp = 8.0f; c.offscreenBounce = rn.floorIn >= 0 ? rn.floorIn : lr.interior ? 0.25f : 0.0f;
         c.tableTex = scene.table12 ? 1u : ~0u; c.pad2 = g_bounceGrey; c.litScale = 3.0f; c.lightEven = 0.25f;   // (the game's light targets hold a third of the light: its composite multiplies by 3)
         if ((want & (2 | 16)) && rn.lightMode && rn.lightAt && rn.gridAt) {   // local lights for the hits: read into the upload buffer, then their grid
@@ -5920,7 +5953,7 @@ static int RtNextRun(const game::RendererData* rd, const UINT* rtIds, const UINT
           if (rr) f.c.flags |= rtp::FLAG_WHITE_NOISE; }
         // <<< F4RHI_DLSS_RR
         const bool own = (RtNextFlags() & (3 | 8)) != 0;   // rn.passes exists (with reflections alone it was never made)
-        const int indoorsAsked = rn.indoorCache ? GiIndoors() : 0; const bool cacheNow = rn.useCache && (want & 2) && (!rn.indoorCache || (indoorsAsked && lr.interior));
+        const int indoorsAsked = rn.indoorCache ? GiIndoors() : 0; const bool cacheNow = rn.useCache && c.pathBounces < 2 && (want & 2) && (!rn.indoorCache || (indoorsAsked && lr.interior));
         if (rn.indoorCache) { rn.cache.settings.scale = rn.cacheLook * (indoorsAsked == 2 ? GiIndoorsBright() : 1.0f); rn.cache.settings.addToAmbient = true;   // (the level designers' ambient stays: a room no lamp reaches would go black under true bounces alone, Monsignor Plaza 2026-12-25)
             if (cacheNow && indoorsAsked == 2 && rn.floorIn < 0) c.offscreenBounce = 1.0f; }
         if (cacheNow && rn.cacheSpace != g_spaceFrame + 1) { rn.cacheSpace = g_spaceFrame + 1; rn.cache.Reset(); }   // another interior: its cells lie in the same numbers as the last one's
@@ -6392,7 +6425,7 @@ __declspec(dllexport) int __cdecl F4RHI_LightShadows(int stage, void* light, uns
     ID3D12Resource* in[7] = { dv.depth12.Get(), dv.extra12[0].Get(), dv.extra12[1].Get(), scene.atlas12.Get(), ls.in12[0].Get(), ls.in12[1].Get(), g_lodAlpha.t12.Get() };
     for (ID3D12Resource* r : in) if (r) Transition(r, D3D12_RESOURCE_STATE_COMMON, kRead);
     g_gpuTime.Mark(g.list.Get(), "lights inputs");
-    { const bool rr = RrActive(); rn.passes.settings.lightsRaw = rr; if (rr) f.c.flags |= rtp::FLAG_WHITE_NOISE; }   // Ray Reconstruction denoises the composed frame: the lamps hand over one-ray estimates, nothing carried between frames (as a hook answering DENOISE_RAW, from the first frame)
+    { const bool rr = RrActive(); rn.passes.settings.lightsRaw = rr; rn.passes.settings.lightsRays = RaysNow().lamps; if (rr) f.c.flags |= rtp::FLAG_WHITE_NOISE; }   // Ray Reconstruction denoises the composed frame: the lamps hand over one-ray estimates, nothing carried between frames (as a hook answering DENOISE_RAW, from the first frame)
     rtp::LightsIn li; li.albedo = ls.in12[0].Get(); li.material = ls.in12[1].Get(); li.albedoFormat = ls.albedoView; li.estimate = most > ls.candidates; li.view = ls.view;
     const bool ran = rn.passes.Lights(rt.list.Get(), f, li);
     if (!ls.censusRows.empty() && !ls.censusSent) {   // the census: its own list of lights (the fills a mode removed are in it), after the pass
@@ -6474,7 +6507,7 @@ static AmbientOcclusion ao;
 __declspec(dllexport) int __cdecl F4RHI_Ambient(int stage, void* rendererData, void* renderTargetManager, int secondTarget)
 {
     const bool gi = (RtNextFlags() & 2) != 0;   // F4RHI_GI=1: the ambient is replaced by traced indirect light (the rhi\rt passes) instead of being multiplied by traced occlusion
-    const bool reflect = (RtNextFlags() & 16) != 0;   // F4RHI_RTREFLECT=1: this is also where the traced reflections join the light targets
+    const bool reflect = (RtNextNow() & 16) != 0;   // F4RHI_RTREFLECT=1, or path tracing: this is also where the traced reflections join the light targets
     if (!Bridged() || dv.failed || !(g_ambientOcclusion.load(std::memory_order_relaxed) || gi || reflect)) return 0;
     if (stage == 0) return 1;
     if (!rendererData || !renderTargetManager) return 0;
@@ -6692,7 +6725,8 @@ static void RrDump(const char* name, const f4dlss::Inputs& in, ID3D12Resource* c
     Item items[] = { { color, D3D12_RESOURCE_STATE_COMMON, "colour" }, { g_rr.LinearColour(), npr, "linear_in" }, { g_rr.LinearOutput(), npr, "linear_out" }, { g_rr.DiffuseAlbedo(), npr, "diffuse" },
         { g_rr.SpecularAlbedo(), npr, "specular" }, { g_rr.NormalRoughness(), npr, "normal" }, { depth, D3D12_RESOURCE_STATE_COMMON, "depth" }, { motion, D3D12_RESOURCE_STATE_COMMON, "motion" } };
     if (!begin()) return;
-    for (Item& i : items) { if (!i.r) continue;
+    static const bool lean = EnvIs("F4RHI_DLSS_RR_DUMP_LEAN", "1");   // the model's input and output alone (a long series of pictures)
+    for (Item& i : items) { if (!i.r || (lean && strncmp(i.tag, "linear", 6))) continue;
         const D3D12_RESOURCE_DESC d = i.r->GetDesc(); g.device12->GetCopyableFootprints(&d, 0, 1, 0, &i.fp, &i.rows, &i.rowBytes, &i.total);
         D3D12_HEAP_PROPERTIES hp = {}; hp.Type = D3D12_HEAP_TYPE_READBACK;
         D3D12_RESOURCE_DESC bd = {}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = i.total; bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -7811,7 +7845,19 @@ static BOOL WINAPI Bg_SetCursorPos(int, int) { return TRUE; }
 static BOOL WINAPI Bg_ClipCursor(const RECT*) { return TRUE; }
 static SHORT WINAPI Bg_GetAsyncKeyState(int) { return 0; }
 static BOOL WINAPI Bg_RegisterRawInputDevices(PCRAWINPUTDEVICE, UINT, UINT) { return TRUE; }
-static DWORD WINAPI Bg_XInputGetState(DWORD, void*) { return ERROR_DEVICE_NOT_CONNECTED; }
+static DWORD WINAPI Bg_XInputGetState(DWORD user, void* state)
+{
+    const unsigned pad = g_testPad.load(); if (user != 0 || !state || !(pad >> 31)) return ERROR_DEVICE_NOT_CONNECTED;
+    static std::atomic<unsigned> last{ 0 }, packet{ 0 }; if (last.exchange(pad) != pad) ++packet;
+    struct { DWORD packet; WORD buttons; BYTE triggers[2]; SHORT sticks[4]; } s = { packet.load(), (WORD)(pad & 0xffff), {}, {} };   // XINPUT_STATE
+    memcpy(state, &s, sizeof s); return ERROR_SUCCESS;
+}
+static DWORD WINAPI Bg_XInputGetCapabilities(DWORD user, DWORD flags, void* caps)   // (the game asks this before it takes a controller; none is connected until the first "pad")
+{
+    if (user != 0 || !caps || !(g_testPad.load() >> 31)) return ERROR_DEVICE_NOT_CONNECTED; (void)flags;
+    struct { BYTE type, subType; WORD flags, buttons; BYTE triggers[2]; SHORT sticks[4]; WORD motors[2]; } c = { 1, 1, 0, 0xf3ff, { 255, 255 }, { -1, -1, -1, -1 }, { 0, 0 } };   // XINPUT_CAPABILITIES: a gamepad
+    memcpy(caps, &c, sizeof c); return ERROR_SUCCESS;
+}
 // The module's own keys (numpad 1 3 5 7 9 * / + - and the decimal point: debug views, features toggled, GGX and DLSS
 // comparisons) are a developer's tool. F4RHI_KEYS=1 turns them on, =0 off; not set: off when the play configuration is
 // built in (a player's numpad must not switch ray-traced shadows off), on in the old "nothing set" state.
@@ -7830,7 +7876,7 @@ static void BackgroundHooks()
         { "user32.dll", "CreateWindowExA", Bg_CreateWindowExA }, { "user32.dll", "ShowWindow", Bg_ShowWindow }, { "user32.dll", "SetWindowPos", Bg_SetWindowPos },
         { "user32.dll", "SetFocus", Bg_SetFocus }, { "user32.dll", "SetForegroundWindow", Bg_SetForegroundWindow }, { "user32.dll", "ShowCursor", Bg_ShowCursor },
         { "user32.dll", "SetCursorPos", Bg_SetCursorPos }, { "user32.dll", "ClipCursor", Bg_ClipCursor }, { "user32.dll", "GetAsyncKeyState", Bg_GetAsyncKeyState },
-        { "user32.dll", "RegisterRawInputDevices", Bg_RegisterRawInputDevices }, { "XINPUT1_3.dll", "XInputGetState", Bg_XInputGetState } };
+        { "user32.dll", "RegisterRawInputDevices", Bg_RegisterRawInputDevices }, { "XINPUT1_3.dll", "XInputGetState", Bg_XInputGetState }, { "XINPUT1_3.dll", "XInputGetCapabilities", Bg_XInputGetCapabilities } };
     auto* base = (BYTE*)GetModuleHandleA(nullptr); auto* dos = (IMAGE_DOS_HEADER*)base; auto* nt = (IMAGE_NT_HEADERS*)(base + dos->e_lfanew);
     const IMAGE_DATA_DIRECTORY& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT]; int done = 0, missed = 0;
     for (const auto& h : hooks) {

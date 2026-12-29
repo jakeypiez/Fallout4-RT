@@ -17,7 +17,7 @@ The reference setup used Windows x64, an RTX 4090, HDR10, DLSS Quality with Ray 
 | Traversal | Sanctuary → Museum of Freedom → Valentine Detective Agency → Sanctuary. All three loading holds completed with the scene ready. |
 | Rendering | The last periodic Ray Reconstruction report on the fork build showed 4,830 frames and zero failures. This counts evaluated frames, not frame rate. |
 | Streaming and timing | Six visibility tiles, four texture helpers and fractional script time carried between updates. |
-| Interface | Opened and closed the pause menu. The separate display-options test passed for 39 rows. |
+| Interface | Opened and closed the pause menu. The separate display-options test passed for 40 rows. |
 | Validation | The build rejected a different executable. The checker rejected test logs with a missing hook, a failed Ray Reconstruction frame or a missing swap-chain release. |
 
 This is a smoke test on one system. It does not establish long-session stability, quest progression, compatibility with other saves or support for mod managers and other renderers. Some shutdowns took around 30 seconds after the quit command. Wait for the process to exit before relaunching or replacing any files.

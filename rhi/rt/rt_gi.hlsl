@@ -15,24 +15,7 @@
 //   frame's half-resolution geometry) to full resolution (u_0), weighting the four nearest by plane and normal.
 #include "rt_common.hlsli"
 #include "rt_cache.hlsli"   // the world-space radiance cache (RT_FLAG_CACHE; docs\port\rt_bounces.md)
-
-// The colour a surface gives the light it throws back. F4RHI_GI_COLOUR: with less than 100 % the surface's colour is drawn
-// towards the grey of the same luminance, so that a sunlit red wall lights the street as brightly as before but less red. The
-// constant is the grey's share, 0 (as given by whoever does not know of it): the surface's own colour.
-#define g_bounceGrey g_pad2
-float3 Thrown(float3 albedo) { return lerp(albedo, Luma(albedo).xxx, saturate(g_bounceGrey)); }
-// The same switch for the colour of the sunlight itself. The game lights whatever the sun does not reach with its ambient
-// alone, outdoors a blue sky; bounced sunlight is as bright there and white, and orange-brown paint which the original shows
-// as mustard yellow turns orange (measured at one wall by day: green / red 0.58 in the original, 0.37 with white light,
-// 0.59 with the ambient's colour). So the sun's part of the light at a hit goes from the sun's colour towards that of the
-// game's ambient from the hit's direction, at the same luminance (light that has that colour already stays as it is: this
-// is applied at every bounce). share: how much of the light is the sun's, 0..1. Lamps, fires and glowing things keep theirs.
-float3 SunTint(float3 light, float share, float3 d)
-{
-    float3 sky = Sky(d); float ls = Luma(sky);
-    if (g_bounceGrey <= 0 || share <= 0 || ls <= 1e-5) return light;
-    return lerp(light, sky * (Luma(light) / ls), saturate(g_bounceGrey) * saturate(share));
-}
+#include "rt_path.hlsli"    // the path's way on from a hit (g_pathBounces; docs\port\rt_path.md), and the bounced light's colour
 
 // What a hit sends back along the ray. Light arriving there, in order of preference:
 //   the hit was on screen last frame and RT_FLAG_LIT: last frame's lit picture (t_b: all the diffuse light the game
@@ -41,14 +24,21 @@ float3 SunTint(float3 light, float share, float3 d)
 //   else the sun (one shadow ray into its disc) + the local lights (one shadow ray, LocalLights) + further bounces:
 //     last frame's indirect light there if the hit was on screen (RT_FLAG_FEEDBACK), else the radiance cache's light
 //     at the hit (RT_FLAG_CACHE, rt_cache.hlsli: every bounce, on screen or not), else a share of the ambient.
+// With path tracing (PathsOn) neither the screen nor the cache is asked: the sun, a lamp, the share of the ambient, and the
+// further bounces traced from here (rt_path.hlsli). The cache's own update never follows paths: it is a cache of them.
 float3 Shade(uint2 px, uint k, float3 at, float3 d, RtHit h)
 {
     if (h.back && (g_flags & RT_FLAG_BACK_BLACK)) return 0;
     if (h.inst != ~0u && (g_instances[h.inst].flags & RT_INST_NOGLOW)) h.emissive = 0;   // its light comes through LocalLights (and to the pixel itself through rt_lights): not twice
     float3 bounce = g_offscreenBounce * Sky(h.normal);
+#ifndef RT_CACHE_UPDATE
+    const bool paths = PathsOn();
+#else
+    const bool paths = false;
+#endif
     bool cache = (g_flags & RT_FLAG_CACHE) != 0, seen = false;   // seen: the screen gave the further bounces
 #ifndef RT_CACHE_UPDATE
-    if ((g_flags & (RT_FLAG_FEEDBACK | RT_FLAG_LIT)) && !(cache && (c_flags & RC_ALWAYS))) {
+    if (!paths && (g_flags & (RT_FLAG_FEEDBACK | RT_FLAG_LIT)) && !(cache && (c_flags & RC_ALWAYS))) {
         float4 c = mul(g_worldToPrevClip, float4(at, 1));
         float2 uv = float2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
         if (c.w > 0 && all(uv > 0) && all(uv < 1)) {
@@ -65,7 +55,7 @@ float3 Shade(uint2 px, uint k, float3 at, float3 d, RtHit h)
         }
     }
 #endif
-    if (cache && !seen) bounce = (c_flags & RC_ADD) ? bounce + CacheBounce(px, k, at, h.normal, 0) : CacheBounce(px, k, at, h.normal, bounce);   // the cell's light in place of the share of the ambient, or (RC_ADD) on top of it
+    if (cache && !seen && !paths) bounce = (c_flags & RC_ADD) ? bounce + CacheBounce(px, k, at, h.normal, 0) : CacheBounce(px, k, at, h.normal, bounce);   // the cell's light in place of the share of the ambient, or (RC_ADD) on top of it
     float3 light = 0;
     float3 from = at + h.normal * g_rayBias;
     if (g_flags & RT_FLAG_SUN) {
@@ -73,6 +63,9 @@ float3 Shade(uint2 px, uint k, float3 at, float3 d, RtHit h)
         if (nl > 0) { light = g_sunColor * nl * Visibility(from, SunSample(float2(Rand(px, k, 2), Rand(px, k, 3))), 0, g_shadowRayLength); light = SunTint(light, 1, d); }
     }
     light += LocalLights(at, h.normal, from, Rand(px, k, 4), Rand(px, k, 5));
+#ifndef RT_CACHE_UPDATE
+    if (paths) bounce += PathLight(px, k, at, h.normal, Thrown(h.albedo));
+#endif
     return h.emissive + Thrown(h.albedo) * (light + bounce);
 }
 
@@ -150,6 +143,20 @@ void RareSplit(int2 px)
         sum += v; n += in2; top2 = max(top2, min(v, top1)); top1 = max(top1, v);
     }
     float2 mean = max(sum - top1 - top2, 0) / max(n - 2, 1);
+    // With more rays a pixel lamps are found as many times more often: more than two of the neighbours may hold one, and
+    // the mean, and with it the limit, rises until none of them counts as rare. So those above the limit are left out as
+    // well, and the mean is taken again, twice.
+    if (g_giSpp > 1 && l > 0) for (uint pass = 0; pass < 2; ++pass) {
+        const float2 most = max(asfloat(p_c) * mean, 2.5e-4); float2 s = 0, m = 0;   // (read again, not kept in an array, which would cost the one-ray path as well)
+        for (int j = -2; j <= 2; ++j) for (int i = -2; i <= 2; ++i) {
+            int2 q = px + int2(i, j); if ((!i && !j) || any(q < 0) || any(q > last)) continue;
+            float4 gq = t_geo.Load(int3(q, 0)); if (gq.w <= 0) continue;
+            float lq = Luma(t_a.Load(int3(q, 0)).rgb);
+            float2 in2 = float2(dot(gq.xyz, g.xyz) > 0.8 && abs(gq.w - g.w) < 0.1 * g.w + 2 ? 1 : 0, 1) * float2(lq.xx <= most);
+            s += lq * in2; m += in2;
+        }
+        mean = min(mean, s / max(m, 1));
+    }
     float lim = max(asfloat(p_c) * (n.x >= 6 ? mean.x : mean.y), 2.5e-4);
     if (n.y >= 6 && l > lim) { e = min(l / lim - 1, 60000.0); c.rgb *= lim / l; }
     u_0[px] = float4(c.rgb, e);

@@ -28,6 +28,7 @@
 //             replaces at this pixel (0 where nothing was traced). Dispatch over the rendered rectangle.
 //             t_a the filtered result, t_b raw, t_c the accumulation (debug views); u_0 the result.
 #include "rt_common.hlsli"
+#include "rt_path.hlsli"
 #include "rt_gbuf.hlsli"
 #include "rt_reflect_weight.hlsli"
 
@@ -45,6 +46,7 @@ cbuffer ReflCb : register(b3)
     uint   r_waterCount; float r_waterReach; float r_waterGain; float r_waterMaxDist;   // REFL_WATER: triangles in t_waterTris; ray length; x Fresnel; water further than this is left alone
     float3 r_waterMin; float r_waterCap;      // the box around all of them (scene space); the largest share of the game's water colour replaced
     float3 r_waterMax; float r_pad2;
+    uint   r_rareHistory; float r_rareBlur; float2 r_pad3;   // the rare light's own r_historyMax and r_blurPixels
 };
 #define REFL_REUSE    1u   // hits and misses the camera sees take last frame's lit colour (t_prevColor)
 #define REFL_SKYCUBE  2u   // t_skyCube is bound: misses off screen read it
@@ -201,16 +203,18 @@ bool ScreenColor(GbufView v, float3 at, float3 dir, float3 n, bool haveNormal, b
     return true;
 }
 // A hit lit here, as the indirect-light pass lights its hits (rt_gi.hlsl): what the game's deferred passes would put
-// on that surface, less everything the per-instance record does not know (texture detail, normal maps, fog).
+// on that surface, less everything the per-instance record does not know (texture detail, normal maps, fog). With path
+// tracing its indirect light is traced on from there (rt_path.hlsli), in place of the ambient the share r_hitAmbient stands for.
 float3 ShadeHit(uint2 h, float3 at, RtHit ht)
 {
     if (ht.back && (g_flags & RT_FLAG_BACK_BLACK)) return 0;
-    float3 from = at + ht.normal * g_rayBias, light = Sky(ht.normal) * r_hitAmbient;
+    float3 from = at + ht.normal * g_rayBias, light = Sky(ht.normal) * (PathsOn() ? g_offscreenBounce : r_hitAmbient);
     if (g_flags & RT_FLAG_SUN) {
         float nl = dot(ht.normal, g_toSun);
         if (nl > 0) light += g_sunColor * nl * Visibility(from, SunSample(float2(Rand(h, g_frame, 2), Rand(h, g_frame, 3))), 0, g_shadowRayLength);
     }
     light += LocalLights(at, ht.normal, from, Rand(h, g_frame, 4), Rand(h, g_frame, 5));
+    if (PathsOn()) light += PathLight(h, g_frame, at, ht.normal, ht.albedo);
     return ht.emissive + ht.albedo * light;
 }
 
@@ -277,6 +281,79 @@ void trace(uint3 id : SV_DispatchThreadID)
     u_0[h] = raw; u_1[h] = geo;
 }
 
+// ---- rare light -----------------------------------------------------------------------------------------------------
+// ReflectSettings::rare. In a dark room one ray in some hundreds comes back from a lamp, thousands of times brighter than
+// what its neighbours met. With the raw trace handed over, the game's bloom runs before Ray Reconstruction and makes a soft
+// disc of each such pixel, at other places every frame; this file's own filter spreads it into a dot that lives as long as
+// the history. Either way: dots that flicker on dark metal and wood. As the indirect light does with its own (rt_gi.hlsl,
+// RareSplit), those samples are cut to their neighbourhood before the game sees them, and what was cut goes through the
+// accumulation and the filter below, by itself, and is added back smooth; everything else goes the way it always went.
+// On the traced grid, in four steps:
+//   atrous   with p_b = RARE_SPLIT: t_a the raw trace; u_0 rgb = what is left of the sample, a = (what was cut) / (what is left)
+//   temporal with p_b = RARE_PART:  t_d that texture: the cut parts alone are accumulated (without the clamp). u_2 a = frames
+//            with p_b = RARE_LEFT:  t_d that texture: what is left, accumulated as ever (this file's own denoiser)
+//   atrous   with p_b = RARE_PART:  their filter: no luma stop (one bright pixel among dark ones is what it is there to
+//                                   spread), neighbours weighted by the frames they hold, the normals' weight as wide as the lobe
+//   resolve  with p_a = 2:          t_a what is left, t_c the filtered cut parts: their sum. A surface just come into view has
+//                                   met a lamp a few times at most, and an average of so few is a splotch where each one was;
+//                                   so there the cut parts are faded in, over the first 3/8 of the frames averaged, or sooner
+//                                   where the pixels around have met lamps often enough already (RareShare)
+#define RARE_SPLIT 1u
+#define RARE_PART  2u
+#define RARE_LEFT  4u
+#define RARE_K     4.0     // a sample is rare above this many times the mean of its 5 x 5 neighbours, the rare ones among them left out
+#define RARE_FLOOR 2.5e-4  // darker than this nothing is rare
+// How much of the filtered cut parts at traced pixel h is shown. frames: the filter's mean of the frames averaged there. t_d: this
+// frame's moments of the cut parts (x mean, y mean square). Of n samples of which a few hit something bright, (sum)^2 / (sum
+// of squares) is how many did; counted over 25 pixels 6 apart on this surface.
+float RareShare(int2 h, int2 size, float3 n, float dist, float frames)
+{
+    float f = smoothstep(0, 0.375 * float(r_rareHistory), frames); if (f >= 0.999) return 1;
+    float m1 = 0, m2 = 0, len = max(frames, 1);
+    for (int y = -2; y <= 2; ++y) for (int x = -2; x <= 2; ++x) {
+        int2 q = h + int2(x, y) * 6; if (any(q < 0) || any(q >= size)) continue;
+        float4 gq = t_geo.Load(int3(q, 0)); if (gq.a <= 0) continue;
+        float3 nq; float aq; uint sq; UnpackGeo(gq, nq, aq, sq); if (dot(nq, n) < 0.8 || abs(gq.a - dist) > 0.1 * dist + 2) continue;
+        float2 m = t_d.Load(int3(q, 0)).xy; m1 += m.x; m2 += m.y;
+    }
+    float hits = m2 > 0 ? len * m1 * m1 / m2 : 0;
+    return max(f, smoothstep(2, 10, hits));
+}
+void RareSplit(int2 h, int2 size)
+{
+    float4 c = t_a.Load(int3(h, 0)), geo = t_geo.Load(int3(h, 0));
+    if (geo.a <= 0) { u_0[h] = 0; return; }
+    float3 n; float alpha; uint source; UnpackGeo(geo, n, alpha, source);
+    float l = Luma(c.rgb), e = 0;
+    if (l > RARE_FLOOR) {
+        // x: the neighbours on the same surface; y: all of them, for things too thin to have enough of the first
+        float2 sum = 0, cnt = 0, top1 = 0, top2 = 0;
+        for (int y = -2; y <= 2; ++y) for (int x = -2; x <= 2; ++x) {
+            int2 q = h + int2(x, y); if ((!x && !y) || any(q < 0) || any(q >= size)) continue;
+            float4 gq = t_geo.Load(int3(q, 0)); if (gq.a <= 0) continue;
+            float3 nq; float aq; uint sq; UnpackGeo(gq, nq, aq, sq); float lq = Luma(t_a.Load(int3(q, 0)).rgb);
+            float2 in2 = float2(dot(nq, n) > 0.8 && abs(gq.a - geo.a) < 0.1 * geo.a + 2 ? 1 : 0, 1), v = lq * in2;
+            sum += v; cnt += in2; top2 = max(top2, min(v, top1)); top1 = max(top1, v);
+        }
+        float2 mean = max(sum - top1 - top2, 0) / max(cnt - 2, 1);
+        // more than two of the neighbours may have found the lamp as well: those above the limit are left out, twice
+        if (l > RARE_K * min(mean.x, mean.y)) for (uint pass = 0; pass < 2; ++pass) {
+            const float2 most = max(RARE_K * mean, RARE_FLOOR); float2 s = 0, m = 0;
+            for (int j = -2; j <= 2; ++j) for (int i = -2; i <= 2; ++i) {
+                int2 q = h + int2(i, j); if ((!i && !j) || any(q < 0) || any(q >= size)) continue;
+                float4 gq = t_geo.Load(int3(q, 0)); if (gq.a <= 0) continue;
+                float3 nq; float aq; uint sq; UnpackGeo(gq, nq, aq, sq); float lq = Luma(t_a.Load(int3(q, 0)).rgb);
+                float2 in2 = float2(dot(nq, n) > 0.8 && abs(gq.a - geo.a) < 0.1 * geo.a + 2 ? 1 : 0, 1) * float2(lq.xx <= most);
+                s += lq * in2; m += in2;
+            }
+            mean = min(mean, s / max(m, 1));
+        }
+        float lim = max(RARE_K * (cnt.x >= 6 ? mean.x : mean.y), RARE_FLOOR);
+        if (cnt.y >= 6 && l > lim) { e = min(l / lim - 1, 60000.0); c.rgb *= lim / l; }
+    }
+    u_0[h] = float4(c.rgb, e);
+}
+
 // ---- accumulation ---------------------------------------------------------------------------------------------------
 // Last frame's accumulation and moments at uv, from the taps that show the same reflector. virt: the lookup is for the
 // reflected point's image (target = that point), so the test is "this tap lies in the reflector's plane"; else the
@@ -292,7 +369,8 @@ bool History(GbufView v, int2 size, float2 uv, bool virt, float3 target, float3 
         float3 np; float ap; uint sp; UnpackGeo(gp, np, ap, sp);
         // (REFL_STEADY: on a chipped gloss mask the pixel a block is traced from, and with it the lobe's width, changes with the projection jitter; a history
         // refused for that starts again from one ray, which is a dot that blinks. The width may differ by its own size.)
-        if (dot(np, n) < 0.9 || abs(ap - alpha) > ((r_flags & REFL_STEADY) ? 1.0 * alpha + 0.05 : 0.25 * alpha + 0.02)) continue;
+        // (rare light: with the jitter a bump map shows another normal every frame; what a pixel has gathered is worth more than that difference)
+        if (dot(np, n) < ((p_b & RARE_PART) ? 0.6 : 0.9) || abs(ap - alpha) > ((r_flags & REFL_STEADY) || (p_b & RARE_PART) ? 1.0 * alpha + 0.05 : 0.25 * alpha + 0.02)) continue;
         if (virt) { if (abs(dot(n, g_prevCameraPos + toTarget * gp.a - pos)) > 0.01 * dist + 1.0) continue; }
         else if (abs(gp.a - expect) > tol) continue;
         float wj = (o.x ? f.x : 1 - f.x) * (o.y ? f.y : 1 - f.y);
@@ -309,17 +387,21 @@ void temporal(uint3 id : SV_DispatchThreadID)
     float4 geo = t_geo.Load(int3(h, 0)), raw = t_a.Load(int3(h, 0));
     if (geo.a <= 0) { u_0[h] = 0; u_1[h] = 0; u_2[h] = 0; return; }
     float3 n; float alpha; uint source; UnpackGeo(geo, n, alpha, source);
+    const bool rare = (p_b & RARE_PART) != 0, left = (p_b & RARE_LEFT) != 0;
+    const uint flags = rare ? r_flags & ~REFL_STEADY : r_flags, most = rare ? r_rareHistory : r_historyMax; const float clampK = rare ? 0 : r_clampK;
+    if (rare) { float4 s = t_d.Load(int3(h, 0)); raw.rgb = s.rgb * s.a; }   // (the neighbourhood read below serves the clamp and the first frames' variance, neither used here)
+    if (left) raw.rgb = t_d.Load(int3(h, 0)).rgb;
 
     float3 m1 = 0, m2 = 0; float cnt = 0, invMin = 1e9, invMax = 0, oMax = 0;   // inv: one over the hit distance (a miss: 0); oMax: the brightest of the other eight
     for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
         int2 q = h + int2(x, y); if (any(q < 0) || any(q >= size)) continue;
-        float4 c = t_a.Load(int3(q, 0)); if (c.a < 0) continue;
+        float4 c = t_a.Load(int3(q, 0)); if (c.a < 0) continue; if (left) c.rgb = t_d.Load(int3(q, 0)).rgb;
         m1 += c.rgb; m2 += c.rgb * c.rgb; cnt += 1; float iq = c.a > 0 ? 1 / c.a : 0; invMin = min(invMin, iq); invMax = max(invMax, iq); if (x || y) oMax = max(oMax, Luma(c.rgb));
     }
     m1 /= cnt; m2 /= cnt; float3 sd = sqrt(max(0, m2 - m1 * m1));
     // REFL_STEADY: in a dark room one ray in many comes back from a lamp, up to r_clampLuma bright among neighbours that met dark metal; the
     // filter spreads it into a soft dot that lives as long as the history. Such a sample is held to twice the brightest of its eight neighbours.
-    if (r_flags & REFL_STEADY) { float l0 = Luma(raw.rgb), lim = 2 * oMax + 0.02; if (l0 > lim) raw.rgb *= lim / l0; }
+    if (flags & REFL_STEADY) { float l0 = Luma(raw.rgb), lim = 2 * oMax + 0.02; if (l0 > lim) raw.rgb *= lim / l0; }
 
     float2 pc = GeoPixel(h, geo); int2 fpx = int2(pc);
     float3 view = GbufViewDir(v, pc), pos = g_cameraPos + view * geo.a;
@@ -341,7 +423,7 @@ void temporal(uint3 id : SV_DispatchThreadID)
         if (!have) have = History(v, size, uvSurface, false, pos, pos, n, alpha, geo.a, expect, tol, hist, mom);
     }
     float len = 0, lum = Luma(raw.rgb); float3 color = raw.rgb;
-    if (!have && (r_flags & REFL_STEADY)) color = m1;   // no history: the nine rays around speak for the pixel, not its one
+    if (!have && (flags & REFL_STEADY)) color = m1;   // no history: the nine rays around speak for the pixel, not its one
     // .w: did the ray bring anything (REFL_MISSKEEP: a miss off screen did not); accumulated, the share of the lobe that does
     float4 moments = float4(lum, lum * lum, raw.a > 0 ? 1 / raw.a : 0, Met(source));
     if (have) {
@@ -351,16 +433,16 @@ void temporal(uint3 id : SV_DispatchThreadID)
         // clamp of a rough surface below, so this is the test that ends such a ghost.
         // (Nine rays say little where only some of the lobe meets anything, so the cut grows with how far outside
         // their range the history lies.)
-        if (r_clampK > 0) {
+        if (clampK > 0) {
             float beyond = max(mom.z / (1.6 * invMax + 2e-5), 0.6 * invMin / (mom.z + 2e-5));
-            if (beyond > 1) len = min(len, max(1.0, float(r_historyMax) / (beyond * beyond * beyond)));
+            if (beyond > 1) len = min(len, max(1.0, float(most) / (beyond * beyond * beyond)));
         }
-        if (r_clampK > 0) {
-            float k = r_clampK * (1 + 8 * saturate(alpha / 0.35));
+        if (clampK > 0) {
+            float k = clampK * (1 + 8 * saturate(alpha / 0.35));
             // REFL_STEADY, nothing moving (camera in place, the surface's motion vector under a tenth of a pixel): nine one-ray samples say little about
             // what a history of dozens holds, and cutting it to three frames each time they disagree is the boil on dark metal. The clamp is four times
             // as wide and does not shorten the history; a change in what the rays meet is still caught by the distance test above.
-            const bool still = (r_flags & REFL_STEADY) && length(GbufMotion(fpx) * v.rect) < 0.1 && length(g_cameraPos - g_prevCameraPos) < 0.02;
+            const bool still = (flags & REFL_STEADY) && length(GbufMotion(fpx) * v.rect) < 0.1 && length(g_cameraPos - g_prevCameraPos) < 0.02;
             float3 slack = (k * sd + 0.03 * (m1 + 0.05)) * (still ? 4 : 1), c = clamp(hist.rgb, m1 - slack, m1 + slack);
             if (!still && any(abs(c - hist.rgb) > 0.25 * (hist.rgb + 0.02))) len = min(len, 3);
             hist.rgb = c;
@@ -368,10 +450,10 @@ void temporal(uint3 id : SV_DispatchThreadID)
         float a = 1 / (len + 1);
         color = lerp(hist.rgb, raw.rgb, a); moments = lerp(mom, moments, a);
     }
-    len = min(len + 1, max(4.0, float(r_historyMax) * saturate(alpha / 0.15 + 0.5)));   // a smooth surface's one ray is nearly exact: less to accumulate, more to ghost
+    len = min(len + 1, max(4.0, float(most) * saturate(alpha / 0.15 + 0.5)));   // a smooth surface's one ray is nearly exact: less to accumulate, more to ghost
     float var = max(0, moments.y - moments.x * moments.x);
     if (len < 4) var = max(var, Luma(sd * sd));
-    u_0[h] = float4(color, len); u_1[h] = moments; u_2[h] = float4(color, var / len);
+    u_0[h] = float4(color, len); u_1[h] = moments; u_2[h] = float4(color, rare ? len : var / len);
 }
 
 // ---- spatial filter -------------------------------------------------------------------------------------------------
@@ -380,24 +462,33 @@ static const float kTap[3] = { 3.0 / 8, 1.0 / 4, 1.0 / 16 };
 void atrous(uint3 id : SV_DispatchThreadID)
 {
     GbufView v = View(); int2 h = id.xy, size = TracedSize(v); if (any(h >= size)) return;
+    if (p_b & RARE_SPLIT) { RareSplit(h, size); return; }
+    const bool rare = (p_b & RARE_PART) != 0;
     float4 c = t_a.Load(int3(h, 0)), geo = t_geo.Load(int3(h, 0));
     if (geo.a <= 0) { u_0[h] = 0; return; }
     float3 n; float alpha; uint source; UnpackGeo(geo, n, alpha, source);
     // the reach, in traced pixels: the blur the lobe gives the reflected picture (its angle, seen from the eye across
     // surface distance + hit distance), capped
     float tHit = t_b.Load(int3(h, 0)).a; if (tHit <= 0) tHit = 60000.0;
-    float sigma = min(r_blurPixels, r_lobeBlur * min(alpha, r_alphaCap) * tHit / (tHit + geo.a) / r_pixelAngle);
+    // (rare: the lobe of the surface around, 3 x 3 pixels, not of one texel: a single smooth texel in a rough grain would share with nobody, and glitter)
+    if (rare) { float as = 0, an = 0; for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) { int2 q = h + int2(x, y); if (any(q < 0) || any(q >= size)) continue;
+                    float4 gq = t_geo.Load(int3(q, 0)); if (gq.a <= 0) continue; float3 nq; float aq; uint sq; UnpackGeo(gq, nq, aq, sq); as += aq; an += 1; }
+                alpha = max(alpha, as / max(an, 1)); }
+    float sigma = min(rare ? r_rareBlur : r_blurPixels, r_lobeBlur * min(alpha, r_alphaCap) * max(tHit / (tHit + geo.a), rare ? 0.3 : 0) / r_pixelAngle);   // (rare: the lamp is not as near as what this frame's ray met)
     if (sigma < 0.3) { u_0[h] = c; return; }
     float var = 0, vw = 0;
-    for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
+    if (!rare) for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
         int2 q = h + int2(x, y); if (any(q < 0) || any(q >= size)) continue;
         float k = (x ? 1 : 2) * (y ? 1 : 2); var += t_a.Load(int3(q, 0)).a * k; vw += k;
     }
-    float lumScale = 1 / (r_sigma * sqrt(max(var / vw, 0)) + 1e-3), lum = Luma(c.rgb), inv2s2 = 1 / (2 * sigma * sigma);
+    float lumScale = rare ? 0 : 1 / (r_sigma * sqrt(max(var / vw, 0)) + 1e-3), lum = Luma(c.rgb), inv2s2 = 1 / (2 * sigma * sigma);
     float3 pos = g_cameraPos + GbufViewDir(v, GeoPixel(h, geo)) * geo.a;
-    float w0 = kTap[0] * kTap[0]; float3 sum = c.rgb * w0; float varSum = c.a * w0 * w0, wSum = w0;
+    float w0 = kTap[0] * kTap[0], nSum = c.a * w0, nW = w0; if (rare) w0 *= max(c.a, 1e-3);   // (rare: a holds the frames behind the value, and counts as its weight)
+    const float facing = rare ? clamp(1 / (alpha * alpha + 1e-4), 4, 64) : 64;
+    float3 sum = c.rgb * w0; float varSum = c.a * w0 * w0, wSum = w0;
     for (int dy = -2; dy <= 2; ++dy) for (int dx = -2; dx <= 2; ++dx) {
         if (!dx && !dy) continue;
+        if (rare && max(abs(dx), abs(dy)) > 1) continue;   // (its steps go up to 32: eight neighbours a step cover the ground, at a third of the reads)
         int2 o = int2(dx, dy) * (int)p_a, q = h + o; if (any(q < 0) || any(q >= size)) continue;
         float4 gq = t_geo.Load(int3(q, 0)); if (gq.a <= 0) continue;
         float3 nq; float aq; uint sq; UnpackGeo(gq, nq, aq, sq);
@@ -405,12 +496,13 @@ void atrous(uint3 id : SV_DispatchThreadID)
         float3 off = g_cameraPos + GbufViewDir(v, GeoPixel(q, gq)) * gq.a - pos;
         float w = kTap[abs(dx)] * kTap[abs(dy)] * exp(-dot(o, o) * inv2s2)
                 * exp(-abs(dot(n, off)) / (0.25 * length(off) + 0.001 * geo.a))
-                * pow(saturate(dot(n, nq)), 64)
-                * exp(-abs(aq - alpha) / (0.3 * alpha + 0.01))
+                * pow(saturate(dot(n, nq)), facing)
+                * exp(-abs(aq - alpha) / (rare ? alpha + 0.05 : 0.3 * alpha + 0.01))
                 * exp(-abs(Luma(cq.rgb) - lum) * lumScale);
+        if (rare) { nSum += cq.a * w; nW += w; w *= max(cq.a, 1e-3); }
         sum += cq.rgb * w; varSum += cq.a * w * w; wSum += w;
     }
-    u_0[h] = float4(sum / wSum, varSum / (wSum * wSum));
+    u_0[h] = float4(sum / wSum, rare ? nSum / nW : varSum / (wSum * wSum));
 }
 
 // ---- water (REFL_WATER) ---------------------------------------------------------------------------------------------
@@ -546,6 +638,7 @@ void resolve(uint3 id : SV_DispatchThreadID)
         float w = ((o.x ? f.x : 1 - f.x) * (o.y ? f.y : 1 - f.y) + 0.01) * same; like = max(like, same);
         if (w > wBest) { wBest = w; best = q; }
         sum += t_a.Load(int3(q, 0)).rgb * w; wSum += w;
+        if (p_a & 2) { float4 r = t_c.Load(int3(q, 0)); sum += r.rgb * RareShare(q, size, nq, gq.a, r.a) * w; }   // (rare light: t_a is the trace without it)
         if (r_flags & REFL_MISSKEEP) met += ((p_a & 1) ? t_d.Load(int3(q, 0)).w : Met(sq)) * w;   // p_a 1: t_d holds this frame's moments
     }
     if (wSum < 1e-4) { u_0[px] = 0; return; }   // no traced pixel of this surface nearby: the game's cube map stays

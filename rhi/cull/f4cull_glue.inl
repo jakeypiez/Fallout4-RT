@@ -25,6 +25,7 @@ static UINT64 openedAt = ~0ull, resolvedAt = ~0ull;   // present index of the fr
 static SRWLOCK keepLock = SRWLOCK_INIT; static std::vector<const void*> keepKeys;
 static unsigned long long nSecond = 0, nNoCamera = 0, nNoDepth = 0, nAtMark = 0, nAtPresent = 0, nKeep = 0, nKeepFound = 0, nFrames = 0;
 static struct { bool on; double t0, secs; float from, to; } turn;
+static struct { bool on; double t0, secs; float from[2], by[2]; } glide;
 
 static float EnvF(const char* name, float def) { char e[32]; return GetEnvironmentVariableA(name, e, sizeof e) ? (float)atof(e) : def; }
 static void Line(const char* s) { Log("%s", s); }
@@ -87,6 +88,10 @@ static void CullFrame(void* rendererData, void* renderTargetManager)
         sprintf_s(cmd, 48, "player.setangle z %.3f", turn.from + (turn.to - turn.from) * (float)t);
         if (auto* fn = f4addr::Ptr<void(const char*)>(f4addr::Get().fnConsoleCmd)) fn(cmd);
     }
+    if (glide.on && OnMainThread()) {   // "glide AHEAD RIGHT SECONDS": the player's place, set every frame
+        static char cmds[64][48]; static unsigned next = 0; double t = (NowMs() - glide.t0) / (glide.secs * 1000.0); if (t >= 1) { t = 1; glide.on = false; }
+        for (int k = 0; k < 2; ++k) { char* cmd = cmds[next++ & 63]; sprintf_s(cmd, 48, "player.setpos %c %.2f", "xy"[k], glide.from[k] + glide.by[k] * (float)t); if (auto* fn = f4addr::Ptr<void(const char*)>(f4addr::Get().fnConsoleCmd)) fn(cmd); }
+    }
     if (!inited || !OnMainThread()) return;
     const UINT64 frame = g_presentIndex - 1;
     if (openedAt == frame) { ++nFrames; ResolveNow(frame, false); }
@@ -105,6 +110,11 @@ static void CullFrame(void* rendererData, void* renderTargetManager)
     }
 }
 // "turn FROM TO SECONDS" (degrees): returns the seconds the rest of the list is held back.
+static void GlideStart(float x, float y, float dx, float dy, float secs)
+{
+    glide.from[0] = x; glide.from[1] = y; glide.by[0] = dx; glide.by[1] = dy; glide.secs = secs > 0.1f ? secs : 0.1f; glide.t0 = NowMs(); glide.on = true;
+    Log("console: glide: from %.1f %.1f by %.1f %.1f over %.1f s", x, y, dx, dy, glide.secs);
+}
 static double TurnStart(const char* args)
 {
     float from = 0, to = 360, secs = 6; sscanf_s(args, "%f %f %f", &from, &to, &secs); if (!(secs > 0.1f)) secs = 0.1f;

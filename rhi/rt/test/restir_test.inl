@@ -83,6 +83,7 @@ static void RFrame(const Camera& cam, const Camera& prev, const Opt& o, bool use
     passes.settings.denoise = o.denoise; restir.settings.denoise = o.denoise; if (!restir.mark) restir.mark = passes.mark;
 
     // the G-buffer, drawn through the jittered projection: clip x, y shifted by (-2 jx / w, +2 jy / h)
+    c.pathBounces = gPathBounces; c.pathGain = gPathGain;
     BounceAttach(f);
     rtp::Frame fj = f; { const float dx = -2 * rv.jitter[0] / rw, dy = 2 * rv.jitter[1] / rh; for (int r = 0; r < 4; ++r) fj.c.clipToWorld[r * 4 + 3] += c.clipToWorld[r * 4] * dx + c.clipToWorld[r * 4 + 1] * dy; }
     passes.Bind(list.Get(), fj);

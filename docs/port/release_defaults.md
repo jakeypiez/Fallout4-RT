@@ -128,6 +128,8 @@ still offers Off / On / Lite (metal), and no companion switch of the lite profil
 `F4RHI_CASTER_RANGE` (10000), `F4RHI_PLAYERSHADOW`, `F4RHI_AO`, `F4RHI_RTTRANSMIT`, `F4RHI_FPSCAP`, `F4RHI_REFLEXFPS`, the HDR paper-white and peak
 sliders.
 
+`F4RHI_RTQUALITY` is `standard`: path tracing (`path`, `rt_path.md`) is on only where the player picks it.
+
 Also off and in neither list: `F4RHI_DLSS_RR_FIREFLY`, `F4RHI_DLSS_RR_KNEE`, `F4RHI_DLSS_RR_DUMP`,
 `F4RHI_RTREFLECT_STEADY`, `F4RHI_RTREFLECT_SOFTGATE`.
 
@@ -137,7 +139,7 @@ On without being in either list, because the code's own default is on: `F4RHI_SC
 `F4RHI_SKINFEED`, `F4RHI_GODRAYS_JITTER`, `F4RHI_GODRAYS_KEEP` (16), `F4RHI_GODRAYS_LONE`, `F4RHI_GODRAYS_EDGES`, `F4RHI_DITHER`, `F4RHI_READMS` (1),
 `F4RHI_UPSCALER` (`dlss`). Each is set to 0 (the upscaler: to another name) to change it.
 
-The table has 53 rows; 39 of them are handed to the game's Settings > Display menu, in the order of `f4opt::MenuOrder`. The row "Ambient occlusion
+The table has 54 rows; 40 of them are handed to the game's Settings > Display menu, in the order of `f4opt::MenuOrder`. The row "Ambient occlusion
 (ray-traced)" is `F4RHI_AO`; "Contact shadows" is `F4RHI_CONTACTSHADOWS`. The GGX row offers Off and On in the menu;
 its third value (`F4RHI_GGX=2`, a comparison mode for development) can only be set by hand.
 
