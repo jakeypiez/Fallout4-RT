@@ -1,34 +1,36 @@
 ![Fallout 4 RT for Steam 1.11.240.0 — Direct3D 12, ray tracing and DLSS](docs/steam111/banner.svg)
 
-**[Download the Windows installer · v0.2.0](https://github.com/jakeypiez/Fallout4-RT/releases/download/v0.2.0/Fallout4-RT-0.2.0-Setup-x64.exe)**  ·  [Release notes and SHA-256](https://github.com/jakeypiez/Fallout4-RT/releases/tag/v0.2.0)  ·  [Test results](docs/steam111/testing.md)
+**[Download the Windows installer · v0.3.0](https://github.com/jakeypiez/Fallout4-RT/releases/download/v0.3.0/Fallout4-RT-0.3.0-Setup-x64.exe)**  ·  [Release notes and SHA-256](https://github.com/jakeypiez/Fallout4-RT/releases/tag/v0.3.0)  ·  [Test results](docs/steam111/testing.md)
 
 Run [theSchizz92’s Fallout4-RT renderer](https://github.com/theSchizz92/Fallout4-RT) with the **Steam 1.11.240.0** executable. Launch Fallout 4 normally through Steam. A small audio proxy forwards audio calls to Windows and connects the renderer at startup. The original executable stays on disk. No downgrade, replacement game executable or F4SE is required.
 
 The renderer adds ray-traced sun and lamp shadows, indirect lighting, sun shafts, GGX highlights and DLSS Ray Reconstruction. Path tracing with reflections is available as an option in the game’s Display settings. This branch adapts camera data, HDR, motion vectors, display scaling, timing, loading and visibility for the newer game.
 
 > [!IMPORTANT]
-> **Experimental release for Windows x64 and Steam 1.11.240.0.** Use a supported NVIDIA RTX GPU with DXR 1.1, DLSS Ray Reconstruction and a recent driver. Tested on one RTX 4090. Back up your saves before trying it. Other game builds, mod lists, frame generation and non-NVIDIA GPUs are untested here.
+> **Experimental release for Windows x64 and Steam 1.11.240.0.** Use a supported NVIDIA RTX GPU with DXR 1.1, DLSS Ray Reconstruction and a recent driver. Tested on one RTX 4090. Back up your saves before trying it. Other game builds, mod lists and non-NVIDIA GPUs are untested here.
 
 ## Install
 
 1. Run the Steam launcher once to create your preferences. Close Fallout 4 and the launcher.
-2. Download **[Fallout4-RT-0.2.0-Setup-x64.exe](https://github.com/jakeypiez/Fallout4-RT/releases/download/v0.2.0/Fallout4-RT-0.2.0-Setup-x64.exe)**. The installer is unsigned. You can compare its SHA-256 against [the published checksum](https://github.com/jakeypiez/Fallout4-RT/releases/download/v0.2.0/SHA256SUMS.txt).
+2. Download **[Fallout4-RT-0.3.0-Setup-x64.exe](https://github.com/jakeypiez/Fallout4-RT/releases/download/v0.3.0/Fallout4-RT-0.3.0-Setup-x64.exe)**. The installer is unsigned. You can compare its SHA-256 against [the published checksum](https://github.com/jakeypiez/Fallout4-RT/releases/download/v0.3.0/SHA256SUMS.txt).
 3. Confirm the folder containing `Fallout4.exe`, review the included licenses and choose **Install Fallout 4 RT**. Allow a few minutes and at least 1 GB of free space for temporary files. All tools are included. Setup prepares 2,016 shaders from your own game without an internet connection.
 4. Start Fallout 4 through Steam and choose **Play**. Setup uses borderless desktop resolution and a 120 FPS cap. The launcher’s Options screen can reset display settings.
 
 Keep the installer. To uninstall, close the game, run the same file and choose **Remove**. Setup records your display preferences, install log and license notices in `%LOCALAPPDATA%\Fallout4-RT\Steam111`. It leaves later edits to display settings in place. Saves and the original game executable stay untouched.
 
-**Upgrading from 0.1.0 or 0.1.1?** Close the game, run the new installer and choose **Remove**, then **Install Fallout 4 RT**. Removal keeps an edited `f4rhi.ini`. Move that file aside before installing and copy your settings back afterwards.
+**Upgrading from an earlier version?** Close the game, run the new installer and choose **Remove**, then **Install Fallout 4 RT**. Removal keeps an edited `f4rhi.ini`. Move that file aside before installing and copy your settings back afterwards.
 
 **Existing manual installation?** Setup stops if any destination file already exists. Back up your configuration and follow [manual removal](#manual-removal) before using the installer. Do not overwrite another mod’s loader. Keep generated shaders and game files private.
 
 ### What changed
 
-**On this branch since 0.2.0, not in a release yet**
+**0.3.0**
 
 - Merged [upstream 1.3](docs/release/RELEASE_NOTES_1.3.md). Frames took 0.5 to 1.0 ms less than in 0.2.0 in the four places measured. [Measurements](docs/steam111/testing.md#merge-of-upstream-13)
 - New rows in Settings > Display: **Metal surfaces** and **Reflections: Metal** (both off at first), **Upscale before effects**, **HDR output** and **Frame counter**.
 - Includes upstream’s fix for the Pip-Boy screen going black while the game’s own ambient occlusion is on.
+- Smoothing of rare bright bounce light takes 14 to 31% less time, with the same picture.
+- Fixed small, sharp-edged patches of reflection on open floor near crates and pillars, with **Reflections: Lite**.
 - Two parts of 1.3 do not run on Steam 1.11.240 and stay off: upstream’s separate options window (its settings are rows of the game’s Display settings here) and Fallout Classic.
 
 **0.2.0**

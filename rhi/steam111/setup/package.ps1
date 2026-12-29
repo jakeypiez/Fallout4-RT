@@ -30,7 +30,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 [IO.Compression.ZipFile]::ExtractToDirectory("$Work\dxc.zip","$stage\dxc")
 foreach($sub in 'app','tools\dxc','tools\devtools\shaders','tools\rhi\fwd'){New-Item -Path "$payload\$sub" -ItemType Directory -Force | Out-Null}
 foreach ($name in 'dxc.exe','dxcompiler.dll','dxil.dll') {Copy-Item -LiteralPath "$stage\dxc\bin\x64\$name" -Destination "$payload\tools\dxc"}
-foreach ($name in 'dxbc','decompile','extract','fwd','package','pipeline','verify') {
+foreach ($name in 'dxbc','decompile','extract','fwd','package','pipeline','sdk','verify') {
     Copy-Item -LiteralPath "$repo\devtools\shaders\$name.py" -Destination "$payload\tools\devtools\shaders"
 }
 Copy-Item -LiteralPath "$repo\devtools\shader_inventory.py" -Destination "$payload\tools\devtools"
@@ -38,6 +38,10 @@ Copy-Item -LiteralPath "$PSScriptRoot\prepare.py" -Destination "$payload\tools"
 foreach ($name in 'fwd_river','fwd_rt','fwd_water','fwd_waves') {
     Copy-Item -LiteralPath "$repo\rhi\fwd\$name.hlsli" -Destination "$payload\tools\rhi\fwd"
 }
+# A module missing from the list above would only show on the player's PC: load what prepare.py loads, with nothing but the payload.
+$load = 'import sys; sys.path.insert(0, sys.argv[1]); import extract, pipeline, fwd, package, verify'
+& "$payload\tools\python\python.exe" -I -B -c $load "$payload\tools\devtools\shaders"
+if ($LASTEXITCODE) {throw 'The shader tools in the payload do not load. Is a module missing from the list?'}
 # Only allow the two mod DLLs, matching release runtimes and the tracked default config.
 foreach ($name in 'X3DAudio1_7.dll','f4rhi.dll') {
     $bytes = [IO.File]::ReadAllBytes("$Dist\$name")
@@ -55,7 +59,7 @@ foreach ($name in 'nvngx_dlss.dll','nvngx_dlssd.dll','nvngx_dlssg.dll') {
 }
 Copy-Item -LiteralPath "$PSScriptRoot\..\f4rhi.ini.example" -Destination "$payload\app\f4rhi.ini"
 $terms = @(
-    @('Fallout 4 RT 0.2.0',"$PSScriptRoot\NOTICES.txt"),
+    @('Fallout 4 RT 0.3.0',"$PSScriptRoot\NOTICES.txt"),
     @('NVIDIA RTX SDKs',"$Dlss\LICENSE.txt"),
     @('Microsoft DirectX Shader Compiler',"$stage\dxc\LICENSE-MS.txt"),
     @('Renderer and Steam runtime',"$repo\LICENSE-f4rhi.md"),
@@ -70,7 +74,7 @@ $terms = @(
 $all = foreach ($part in $terms) { '===== ' + $part[0] + ' ====='; [IO.File]::ReadAllText($part[1]); '' }
 [IO.File]::WriteAllLines("$stage\licenses.txt",$all,[Text.Encoding]::UTF8)
 [IO.Compression.ZipFile]::CreateFromDirectory($payload,"$stage\payload.zip")
-$out = "$Work\Fallout4-RT-0.2.0-Setup-x64.exe"
+$out = "$Work\Fallout4-RT-0.3.0-Setup-x64.exe"
 $csc = "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 & "$PSScriptRoot\icon.ps1" -Out "$stage\app.ico"
 & $csc "/win32icon:$stage\app.ico" /nologo /target:winexe /platform:x64 /optimize+ /debug- /utf8output /codepage:65001 "/win32manifest:$PSScriptRoot\app.manifest" "/out:$out" /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll "/resource:$stage\payload.zip,payload" "/resource:$stage\licenses.txt,licenses" "$PSScriptRoot\Setup.cs" "$PSScriptRoot\Window.cs"
