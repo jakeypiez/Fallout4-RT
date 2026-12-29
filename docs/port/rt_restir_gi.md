@@ -109,6 +109,9 @@ Against the target (whole pass within 1.5 ms at 3840 x 2160, noise no worse than
 - Tracing every second frame (`F4RHI_GI_RESTIR_RATE=2`) it is within 1.5 ms in all three (1.05 to 1.36 ms, at or
   under the old pass's cost) with error 0.64 to 0.94 of the old pass's.
 - The old pass's time here is the offline test's; in the game the same figures have not been taken.
+- On an RTX 4090 (29 December 2026, nothing else on the card): old pass 1.06 / 1.23 / 1.65 ms, ReSTIR 1.31 / 1.50 / 1.93,
+  every second frame 1.25 / 1.35 / 1.59 (box / interior / street). The 1.5 ms target was set on an RTX 5090, so the test holds
+  a 4090 to its own limits (1.65 and 1.75 ms: what it takes and about a tenth) and judges no time on other cards.
 
 ## 4. Failure modes, each with its test
 

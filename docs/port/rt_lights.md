@@ -429,6 +429,9 @@ Quality (2560x1440 rendered, the target was 1.5 ms):
 
 Before, at 2560x1440: 1.91 / 2.41 / 2.39 ms, of which the two full-resolution chains were 1.56.
 
+On an RTX 4090 (29 December 2026, nothing else on the card): 1.18 / 1.91 / 1.94 ms. The test holds that card to 2.15 ms here
+and 5 ms at full 3840x2160; the 1.5 and 4 ms limits were set on an RTX 5090.
+
 Full 3840x2160 rendered: 1.90 to 2.14 / 3.40 to 3.86 / 2.85 to 3.68 ms for 20 / 200 / 1,000 lamps. The steps
 that scaled cleanly: down 0.13, each temporal 0.08, each filter step 0.12, resolve 0.17 to 0.18, accumulate 0.17
 (denoise and resolve together 1.25 ms). The trace read 0.94 ms with 20 lamps and 2.3 to 2.5 with 200 where 2.25

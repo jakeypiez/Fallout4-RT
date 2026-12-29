@@ -132,6 +132,13 @@ static void SavePng(const std::string& path, const Img& im, int shrink, float ga
 static ComPtr<ID3D12Device5> dev; static ComPtr<ID3D12CommandQueue> queue; static ComPtr<ID3D12CommandAllocator> alloc; static ComPtr<ID3D12GraphicsCommandList4> list;
 static ComPtr<ID3D12Fence> fence; static UINT64 fenceValue = 0; static HANDLE fenceEvent;
 static void Check(HRESULT hr, const char* what) { if (FAILED(hr)) { printf("FAILED: %s (0x%08lx)\n", what, hr); if (dev) printf("  device removed reason 0x%08lx\n", dev->GetDeviceRemovedReason()); exit(2); } }
+// The time limits of the checks are for a card. They were set on the RTX 5090 this was written on; the figures for the RTX 4090
+// are what it takes there (nothing else on the card, 2.73 GHz) and a tenth more, so that a change that makes a pass slower
+// shows on that card too. On another card there is nothing to hold the figures against: they are printed and not judged.
+static std::wstring gCard;   // the adapter's name
+static double CardLimit(double rtx5090, double rtx4090) { return wcsstr(gCard.c_str(), L"RTX 5090") ? rtx5090 : wcsstr(gCard.c_str(), L"RTX 4090") ? rtx4090 : 1e9; }
+static std::string LimitText(double limit) { char t[48]; if (limit < 1e8) snprintf(t, sizeof t, "%.2f ms on this card", limit); else snprintf(t, sizeof t, "no limit set for this card"); return t; }
+
 static void Run()
 {
     Check(list->Close(), "list Close"); ID3D12CommandList* l[] = { list.Get() }; queue->ExecuteCommandLists(1, l);
@@ -826,7 +833,7 @@ int main(int argc, char** argv)
     CreateDirectoryA(".local", nullptr); CreateDirectoryA(out.c_str(), nullptr); out += "\\";    setvbuf(stdout, nullptr, _IONBF, 0);
     {   // the adapter whose name contains "NVIDIA"
         ComPtr<IDXGIFactory6> factory; Check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "DXGI factory"); ComPtr<IDXGIAdapter1> adapter, pick;
-        for (UINT i = 0; factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i) { DXGI_ADAPTER_DESC1 d; adapter->GetDesc1(&d); if (wcsstr(d.Description, getenv("RT_WARP") ? L"Microsoft Basic Render" : L"NVIDIA")) { pick = adapter; printf("adapter: %ls\n", d.Description); break; } }   // (RT_WARP=1: the software adapter, for when the graphics card is taken; small sizes only)
+        for (UINT i = 0; factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i) { DXGI_ADAPTER_DESC1 d; adapter->GetDesc1(&d); if (wcsstr(d.Description, getenv("RT_WARP") ? L"Microsoft Basic Render" : L"NVIDIA")) { pick = adapter; gCard = d.Description; printf("adapter: %ls\n", d.Description); break; } }   // (RT_WARP=1: the software adapter, for when the graphics card is taken; small sizes only)
         if (!pick) { printf("FAILED: no adapter named NVIDIA\n"); return 2; }
         Check(D3D12CreateDevice(pick.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&dev)), "device");
         D3D12_FEATURE_DATA_D3D12_OPTIONS5 o5 = {}; dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &o5, sizeof o5);

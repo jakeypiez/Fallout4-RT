@@ -127,7 +127,20 @@ void OutlierSplit(uint2 hp)
 //     a = (what was cut) / (what is left).
 //   p_b = 0x4000 (half resolution, t_a RareSplit's result): RareDown. The cut parts alone, the mean of 2 x 2 pixels.
 //   p_b = 0x8000 (full resolution, t_a the filtered cut parts, t_b RareSplit's result): the usual upsample, plus t_b.
-void RareSplit(int2 px)
+// The 5 x 5 pixels around each of a thread group's 8 x 8 (12 x 12) are read once for the whole group: rgba the geometry
+// (a = 0: no surface, or outside the picture), and the sample's luma.
+#define RARE_SIDE 12u
+groupshared float4 gs_rareGeo[RARE_SIDE * RARE_SIDE];
+groupshared float  gs_rareLuma[RARE_SIDE * RARE_SIDE];
+void RareRead(uint2 group, uint thread)
+{
+    const int2 corner = int2(group * 8) - 2, last = int2(g_size) - 1;
+    for (uint k = thread; k < RARE_SIDE * RARE_SIDE; k += 64) {
+        const int2 q = corner + int2(k % RARE_SIDE, k / RARE_SIDE); const bool inside = all(q >= 0) && all(q <= last);
+        gs_rareGeo[k] = inside ? t_geo.Load(int3(q, 0)) : 0; gs_rareLuma[k] = inside ? Luma(t_a.Load(int3(q, 0)).rgb) : 0;
+    }
+}
+void RareSplit(int2 px, uint2 inGroup)
 {
     const int2 last = int2(g_size) - 1; if (any(px > last)) return;
     float4 c = t_a.Load(int3(px, 0)), g = t_geo.Load(int3(px, 0));
@@ -136,9 +149,8 @@ void RareSplit(int2 px)
     // [0] the neighbours on the same surface; [1] all of them, for things too thin to have enough of the first
     float2 sum = 0, n = 0, top1 = 0, top2 = 0;
     if (l > 0) for (int y = -2; y <= 2; ++y) for (int x = -2; x <= 2; ++x) {
-        int2 q = px + int2(x, y); if ((!x && !y) || any(q < 0) || any(q > last)) continue;
-        float4 gq = t_geo.Load(int3(q, 0)); if (gq.w <= 0) continue;
-        float lq = Luma(t_a.Load(int3(q, 0)).rgb);
+        const uint at = (inGroup.y + 2 + y) * RARE_SIDE + inGroup.x + 2 + x; const float4 gq = gs_rareGeo[at]; if ((!x && !y) || gq.w <= 0) continue;
+        const float lq = gs_rareLuma[at];
         float2 in2 = float2(dot(gq.xyz, g.xyz) > 0.8 && abs(gq.w - g.w) < 0.1 * g.w + 2 ? 1 : 0, 1), v = lq * in2;
         sum += v; n += in2; top2 = max(top2, min(v, top1)); top1 = max(top1, v);
     }
@@ -147,11 +159,10 @@ void RareSplit(int2 px)
     // the mean, and with it the limit, rises until none of them counts as rare. So those above the limit are left out as
     // well, and the mean is taken again, twice.
     if (g_giSpp > 1 && l > 0) for (uint pass = 0; pass < 2; ++pass) {
-        const float2 most = max(asfloat(p_c) * mean, 2.5e-4); float2 s = 0, m = 0;   // (read again, not kept in an array, which would cost the one-ray path as well)
+        const float2 most = max(asfloat(p_c) * mean, 2.5e-4); float2 s = 0, m = 0;
         for (int j = -2; j <= 2; ++j) for (int i = -2; i <= 2; ++i) {
-            int2 q = px + int2(i, j); if ((!i && !j) || any(q < 0) || any(q > last)) continue;
-            float4 gq = t_geo.Load(int3(q, 0)); if (gq.w <= 0) continue;
-            float lq = Luma(t_a.Load(int3(q, 0)).rgb);
+            const uint at = (inGroup.y + 2 + j) * RARE_SIDE + inGroup.x + 2 + i; const float4 gq = gs_rareGeo[at]; if ((!i && !j) || gq.w <= 0) continue;
+            const float lq = gs_rareLuma[at];
             float2 in2 = float2(dot(gq.xyz, g.xyz) > 0.8 && abs(gq.w - g.w) < 0.1 * g.w + 2 ? 1 : 0, 1) * float2(lq.xx <= most);
             s += lq * in2; m += in2;
         }
@@ -174,10 +185,10 @@ void RareDown(uint2 hp)
     u_0[hp] = float4(sum / max(n, 1), 0);
 }
 [numthreads(8, 8, 1)]
-void upsample(uint3 id : SV_DispatchThreadID)
+void upsample(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 inGroup : SV_GroupThreadID, uint thread : SV_GroupIndex)
 {
     if (p_b & 0x100) { OutlierSplit(id.xy); return; }
-    if (p_b & 0x2000) { RareSplit(int2(id.xy)); return; }
+    if (p_b & 0x2000) { RareRead(group.xy, thread); GroupMemoryBarrierWithGroupSync(); RareSplit(int2(id.xy), inGroup.xy); return; }
     if (p_b & 0x4000) { RareDown(id.xy); return; }
     uint2 px = id.xy; if (px.x >= (uint)g_size.x || px.y >= (uint)g_size.y) return;
     float4 g = t_geo.Load(int3(px, 0));

@@ -4,7 +4,8 @@
 // Build (from the repository root, in a VS2022 x64 environment):
 //   cl /nologo /std:c++17 /O2 /Zi /MT /EHsc /W3 rhi\native_test.cpp /Fo"rhi\out\\" /Fd"rhi\out\native_test_cl.pdb" /Fe"rhi\out\native_test.exe"
 //      /link /DEBUG /PDB:"rhi\out\native_test.pdb" d3d12.lib dxgi.lib d3d11.lib d3dcompiler.lib dbghelp.lib user32.lib
-// Run:  rhi\out\native_test.exe [name-substring ...] [--noself] [--list]
+// Run:  rhi\out\native_test.exe [name-substring ...] [--noself] [--list] [--overlays]
+//   --overlays lets other programs' hooks into the test (see KeepHooksOut).
 //   N11_DEBUG=1 turns on the Direct3D 12 debug layer (and the Direct3D 11 one when installed) and prints their messages.
 //   N11_TEST_ADAPTER=<part of an adapter's name> makes both devices on that adapter (default: the system's first).
 //   F4RHI_GEO_WORKERS=<n>, F4RHI_GEO_SPLIT=<n>, F4RHI_GEO_MINRUN=<n>, F4RHI_GEO_CHUNK=<n>: draw packets on worker threads in every scenario
@@ -3292,11 +3293,23 @@ static DWORD WINAPI Runner(void* param)
     g_finished = true; return 0;
 }
 
+// Programs that draw over games (RivaTuner Statistics Server, which comes with MSI Afterburner, is one) get their DLL into
+// every process with a window by a global Windows hook. RivaTuner's makes a Direct3D 11 device on top of the first Direct3D 12
+// device that presents (d3d11on12.dll) and never lets go of it: 36 references stay on that device, Direct3D 12 hands the same
+// device out again, and the five scenarios that ask for "nothing of the device is left" (S22g, S22h, S22i, S23b, S23c) fail
+// whatever the layer does. This process asks Windows to keep such hooks out of it; nothing else on the machine is touched.
+static bool KeepHooksOut()
+{
+    PROCESS_MITIGATION_EXTENSION_POINT_DISABLE_POLICY p = {}; p.DisableExtensionPoints = 1;
+    return SetProcessMitigationPolicy(ProcessExtensionPointDisablePolicy, &p, sizeof p) != FALSE;
+}
+
 int main(int argc, char** argv)
 {
     setvbuf(stdout, nullptr, _IONBF, 0);
-    std::vector<std::string> filters; bool list = false;
-    for (int i = 1; i < argc; ++i) { std::string a = argv[i]; if (a == "--noself") g_self = false; else if (a == "--list") list = true; else filters.push_back(a); }
+    std::vector<std::string> filters; bool list = false, overlays = false;
+    for (int i = 1; i < argc; ++i) { std::string a = argv[i]; if (a == "--noself") g_self = false; else if (a == "--list") list = true; else if (a == "--overlays") overlays = true; else filters.push_back(a); }
+    if (!overlays && !KeepHooksOut()) printf("other programs' hooks could not be kept out (error %lu)\n", GetLastError());
     for (int i = 0; i < kCount; ++i) { bool take = filters.empty(); for (auto& f : filters) if (strstr(kScenarios[i].name, f.c_str())) take = true; if (take) g_order.push_back(i); }
     if (list) { for (int i : g_order) printf("%s\n", kScenarios[i].name); return 0; }
     char env[8] = {}; g_debug = GetEnvironmentVariableA("N11_DEBUG", env, sizeof env) > 0 && env[0] == '1';
@@ -3323,6 +3336,7 @@ int main(int argc, char** argv)
             gen = ++g_gen; g_abandoned = true; g_started = GetTickCount64(); th = CreateThread(nullptr, 16 << 20, Runner, (void*)(INT_PTR)gen, 0, nullptr);
         }
     }
+    for (const wchar_t* m : { L"RTSSHooks64.dll", L"d3d11on12.dll" }) if (GetModuleHandleW(m)) printf("note: %ls is in this process: another program's overlay, which keeps references on the devices\n", m);
     int counts[6] = {}; for (int i : g_order) ++counts[g_res[i].status];
     printf("\nsummary: %d PASS, %d FAIL, %d CRASH, %d HANG, %d TEST? (scenario invalid or unstable on Direct3D 11), %d not run; %d scenarios\n", counts[kPass], counts[kFail], counts[kCrash], counts[kHang], counts[kTestBug], counts[kPending], (int)g_order.size());
     for (int i : g_order) if (g_res[i].status != kPass) { static const char* names[] = { "not run", "PASS", "FAIL", "CRASH", "HANG", "TEST?" }; printf("  %-6s %s\n", names[g_res[i].status], kScenarios[i].name); }

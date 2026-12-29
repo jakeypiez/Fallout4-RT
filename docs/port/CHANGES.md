@@ -1101,7 +1101,8 @@ of it stays in the code. The full profile and water are **built, switched off**.
   filter; contact shadows self-shadowing bump-mapped ground at a low angle.
 - **What changed:**
   - With lite, ground is not traced and keeps its cube map. Ground is told from object tops by four short probe rays
-    around an up-facing pixel: two or more landing on up-facing surface at the same height means ground. Car roofs,
+    around an up-facing pixel: two or more landing on up-facing surface at the same height means ground (a probe
+    that starts inside another object is not counted, and a tie is ground). Car roofs,
     tables and machine tops are still traced. (`F4RHI_RTREFLECT_GROUND=1` gives the earlier behaviour.)
   - A hit in the reflector's own plane counts as a miss.
   - Non-number ray colours and history are dropped.
@@ -1114,8 +1115,9 @@ of it stays in the code. The full profile and water are **built, switched off**.
 - **Rusty car wrecks are not reflective.** Their bodies stay untraced at the default gloss gate, at a gate of 0.3,
   and with the cube-map condition removed; those settings only add walls, slab edges and speckles on ground debris.
   A rule for vehicle bodies is needed, not a lower gate.
-- **Two lines of the offline reflection test fail on the saved build.** A change that fixes both made a third line
-  fail in the lite run; it was merged and reverted the same hour and has not been run in the game.
+- **The offline reflection test's car roof line** failed until 29 December 2026: ground probes that started inside a
+  crate or pillar counted as the end of the surface, so patches of open floor were traced. Fixed in `GroundLike`; all
+  lines of the full and the lite run pass on an RTX 4090.
 - **Water (`F4RHI_RTREFLECT_WATER=1`):** one mirror ray per 4 x 4 pixels on water surfaces. In the game the far
   bank mirrors correctly at no cost, but objects standing in front of the water leave blocky dark smears. Not
   adopted.
@@ -1673,10 +1675,10 @@ Two kinds of test exist: offline programs, which need no game, and unattended la
 
 | Gate | Command | What it checks | Result on release 1.0 (2026-12-25) |
 |---|---|---|---|
-| Layer suite | `rhi/test_native.ps1` | 112 scenarios, each run on real Direct3D 11 and on the layer and compared; run plain and with two recording workers | 112 pass, 0 fail, both settings |
+| Layer suite | `rhi/test_native.ps1` | 112 scenarios, each run on real Direct3D 11 and on the layer and compared; run plain and with two recording workers | 112 pass, 0 fail, both settings (114 on 29 December 2026, RTX 4090). Other programs' overlays are kept out of the test: RivaTuner's keeps references on the device, and five scenarios then fail (`--overlays` lets them in) |
 | Ray-tracing passes | `rhi/rt/test/build.ps1 -Run` | Synthetic scenes drawn in the game's G-buffer conventions: penumbra width, convergence to many-ray references, cut-outs, colour bleed, energy, camera motion, moved occluders, render scale and jitter; the lamp test (23 numbered checks, at 3840 x 2160) | All pass except one cost check of an option that is off ([5.2](#52-known-faults)) |
 | Ray Reconstruction | `rhi/rt/test/build_rr.ps1 -Run` | The real model on the passes' output against a converged reference | 0 checks failed |
-| Reflections | `rhi/rt/test/build_refl.ps1 -Run` | 13 checks: estimator, coverage, denoiser, lite profile, water, ground and car roof | **2 lines fail** ([5.2](#52-known-faults)) |
+| Reflections | `rhi/rt/test/build_refl.ps1 -Run` | 13 checks: estimator, coverage, denoiser, lite profile, water, ground and car roof | all pass (29 December 2026, RTX 4090) |
 | Hitches | `rhi/hitch/test/build.ps1 -Run` | A cell change of thousands of geometries, the helper pool, scene lifetime checks, the pipeline plan | Passes except its two "cull" cases, which belong to `F4RHI_CASTERCULL` (off) |
 | HDR | `rhi/hdr/test/build.ps1 -Run` | 85 checks of the tone-map replacement and encoding | 85 of 85 (on a development build) |
 | GGX | `rhi/lighting/test/` | 1,065 checks: binding compatibility, parity, furnace, reciprocity | All pass (on a development build) |
@@ -2109,7 +2111,6 @@ Defaults are given as full profile / lite profile where they differ.
 | Pinpricks and a slow warble on dark surfaces under Ray Reconstruction, most visible on dark metal indoors | Rare bright one-ray samples of the indirect light; since 2026-12-29 averaged apart (`F4RHI_RR_GIRARE`), checked in Vault 88. The museum view it was first seen in has not been looked at again. The reflections had the same fault, cured the same way (`F4RHI_RTREFLECT_RARE`) ([3.10](#310-dlss-ray-reconstruction-hdr-reflex)) |
 | Rusty car wrecks are not reflective | Their bodies are not traced at any gate tried; a rule for vehicle bodies is needed (3.7). Reflections are off by default |
 | One cost check of the lamp test (`lights_test` at 3840 x 2160) fails | It belongs to `F4RHI_PIPBOYLIGHT_RAYS=2`, which is off: the option costs more than it saves in the test room (0.37 against 0.30 ms) |
-| Two lines of the offline reflection test (`refl_test`) fail | Far wall panel 950 of 1,290 pixels (it depends on the frame numbers the check gets: 1,195, a pass, since check 14 runs before it, on the same code); floor around a car roof 1,518 of 250,735. A fix made a third line fail in the lite run; reverted, waiting (3.7) |
 | Black shapes on the ground seen up close while playing | Never reproduced in a test picture; the ground change of 3.7 removes one candidate; not confirmed |
 | Picture brighter under Ray Reconstruction than with the own denoiser | Cause open (3.10) |
 | Shadows of people who move outside the view move in steps of three frames | Their poses are kept current a third at a time ([3.4](#34-sun-shadows)); more often costs more |

@@ -286,11 +286,9 @@ float4 PrevShares(int2 at) { if (p_a & 1) at = min(at >> 1, (int2(g_size) - 1) >
 void trace(uint3 id : SV_DispatchThreadID)
 {
     uint2 px = id.xy; if (px.x >= (uint)g_size.x || px.y >= (uint)g_size.y) return;
-    u_0[px] = float4(1, 1, 1, 1); u_1[px] = 0; u_2[px] = 0; u_3[px] = 0;
-    Surface sf; bool firstPerson;
-    if (!LampSurface(px, sf.pos, firstPerson)) return;
-    uint first, count;
-    if (!CellOf(sf.pos, first, count)) return;
+    Surface sf; bool firstPerson; uint first, count;
+    bool lit = LampSurface(px, sf.pos, firstPerson); if (lit) lit = CellOf(sf.pos, first, count);
+    if (!lit) { u_0[px] = float4(1, 1, 1, 1); u_1[px] = 0; u_2[px] = 0; u_3[px] = 0; return; }   // (each texture is written once, wherever the pixel's way ends)
     float4 geo = t_geo.Load(int3(px, 0));
     // (the normal from the game's own target, not from the geometry texture: that one holds half floats, whose rounding
     //  shortens the vector by a few parts in ten thousand - 5 to 15 % of a tight highlight)
@@ -327,21 +325,21 @@ void trace(uint3 id : SV_DispatchThreadID)
         // No lamp lights this pixel (it faces away from them, or lies outside their cones), so its share multiplies
         // nothing; but the denoiser spreads it to neighbours that are lit. It is given the share a lit neighbour
         // would have: what a ray to the nearest lamp finds, or last frame's value where no lamp reaches at all.
-        float3 v = 1;
-        if (g_lsFlags & RT_LS_SIGNAL) return;                // (u_1 stays 0: "faces away")
+        float4 share = 1; u_1[px] = 0;                       // (with RT_LS_SIGNAL 0 means "faces away")
+        if (g_lsFlags & RT_LS_SIGNAL) { u_0[px] = share; return; }
         // (not toward the player's own light: outside its cone that would be a ray from every pixel within its radius -
         //  it covers the whole view - for a share that multiplies nothing)
         if (rays && nearest != ~0u && !(g_lights[nearest].flags & RT_LIGHT_NOSHADOW) && !PlayerLamp(nearest)) {
             float3 from = sf.pos + sf.N * Bias(length(sf.pos - g_cameraPos)), dir = g_lights[nearest].pos - from; float len = length(dir); dir /= max(len, 1e-3);
             if (dot(dir, sf.N) < 0) from -= 2 * sf.N * Bias(length(sf.pos - g_cameraPos));
             uint keep = g_rtBody; if (PlayerLamp(nearest)) g_rtBody = 0;
-            v = Visibility(from, dir, 0, max(len - LampStop(g_lights[nearest], len), 0)); g_rtBody = keep;
-            u_0[px] = float4(v, Luma(v));
+            const float3 v = Visibility(from, dir, 0, max(len - LampStop(g_lights[nearest], len), 0)); g_rtBody = keep;
+            share = float4(v, Luma(v));
         } else if (rays && !(p_d & 1) && (g_lsFlags & RT_LS_CENTRE)) {
             int2 q = int2(floor(((px + 0.5) * g_invSize + GMotion(px)) * g_size));
-            if (all(q >= 0) && all(q < int2(g_size)) && t_geoPrev.Load(int3(q, 0)).w > 0) u_0[px] = PrevShares(q);
+            if (all(q >= 0) && all(q < int2(g_size)) && t_geoPrev.Load(int3(q, 0)).w > 0) share = PrevShares(q);
         }
-        return;
+        u_0[px] = share; return;
     }
 
     // The reservoir: the chosen light, its weight W (what its light must be multiplied by to stand for all of them:

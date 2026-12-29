@@ -26,21 +26,35 @@ uint2 PassSize() { return (uint2(g_size) + p_a - 1) / p_a; }
 float3 PosAt(int2 q, float dist) { return g_cameraPos + ViewDir(float2(q * p_a) + 0.5) * dist; }
 float3 Signal(int2 q) { float4 v = t_a.Load(int3(q, 0)); return (p_d & 16) ? v.aaa : v.rgb; }
 
-[numthreads(8, 8, 1)]
-void temporal(uint3 id : SV_DispatchThreadID)
+// The 5 x 5 pixels around each of a thread group's 8 x 8: 12 x 12 of them, read once for the whole group (2.25 x 2 reads
+// a pixel; every pixel reading its own 25 x 2 was most of what the temporal step cost). rgb the signal, a = 1; all 0
+// outside the picture and where there is no surface.
+#define NEAR_SIDE 12u
+groupshared float4 gs_near[NEAR_SIDE * NEAR_SIDE];
+void ReadNear(uint2 group, uint thread)
 {
+    const int2 corner = int2(group * 8) - 2, size = PassSize();
+    for (uint k = thread; k < NEAR_SIDE * NEAR_SIDE; k += 64) {
+        const int2 q = corner + int2(k % NEAR_SIDE, k / NEAR_SIDE); float4 v = 0;
+        if (all(q >= 0) && all(q < size) && t_geo.Load(int3(q, 0)).w > 0) v = float4(Signal(q), 1);
+        gs_near[k] = v;
+    }
+}
+
+[numthreads(8, 8, 1)]
+void temporal(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 inGroup : SV_GroupThreadID, uint thread : SV_GroupIndex)
+{
+    // Rare light without a clamp (p_d bit 5, p_c 0) uses neither the neighbourhood's mean nor its spread.
+    const bool near = !((p_d & 32) && asfloat(p_c) <= 0);
+    if (near) { ReadNear(group.xy, thread); GroupMemoryBarrierWithGroupSync(); }
     int2 px = id.xy; int2 size = PassSize(); if (px.x >= size.x || px.y >= size.y) return;
     float4 geo = t_geo.Load(int3(px, 0)); float3 raw = Signal(px);
     if (geo.w <= 0) { u_0[px] = float4(raw, 0); u_1[px] = 0; u_2[px] = float4(raw, 0); return; }
 
     // this frame's neighbourhood: mean and spread, of the colour (for the clamp) and of the luma (variance while the history is short)
     float3 m1 = 0, m2 = 0; float n = 0;
-    for (int y = -2; y <= 2; ++y) for (int x = -2; x <= 2; ++x) {
-        int2 q = px + int2(x, y); if (any(q < 0) || any(q >= size)) continue;
-        if (t_geo.Load(int3(q, 0)).w <= 0) continue;
-        float3 c = Signal(q); m1 += c; m2 += c * c; n += 1;
-    }
-    m1 /= n; m2 /= n; float3 sd = sqrt(max(0, m2 - m1 * m1));
+    if (near) for (uint y = 0; y < 5; ++y) for (uint x = 0; x < 5; ++x) { const float4 c = gs_near[(inGroup.y + y) * NEAR_SIDE + inGroup.x + x]; m1 += c.rgb; m2 += c.rgb * c.rgb; n += c.a; }
+    n = max(n, 1); m1 /= n; m2 /= n; float3 sd = sqrt(max(0, m2 - m1 * m1));   // (n: the pixel itself at least)
 
     // where this surface was last frame
     // The motion vector is the surface point's previous position minus its present one, both without the projection's
@@ -108,8 +122,8 @@ void temporal(uint3 id : SV_DispatchThreadID)
             float3 hm = 0; float hn = 0; int2 c0 = int2(floor(pp + 0.5));
             for (int y2 = -2; y2 <= 2; ++y2) for (int x2 = -2; x2 <= 2; ++x2) {
                 int2 q = c0 + int2(x2, y2); if (any(q < 0) || any(q >= size)) continue;
-                if (t_geoPrev.Load(int3(q, 0)).w <= 0) continue;
-                hm += t_b.Load(int3(q, 0)).rgb; hn += 1;
+                const float4 was = t_b.Load(int3(q, 0)); if (was.a <= 0) continue;   // (0 frames: no surface there last frame; that frame's geometry need not be read for it)
+                hm += was.rgb; hn += 1;
             }
             if (hn > 12 && n > 12) {
                 hm /= hn; float3 delta = m1 - hm, band = k * sd / sqrt(n) + 0.03 * (m1 + hm) + 0.002;
@@ -138,14 +152,14 @@ void atrous(uint3 id : SV_DispatchThreadID)
     if (geo.w <= 0) { u_0[px] = c; return; }
     // the variance itself is noisy: a 3x3 Gaussian of it steers the luma weight
     float var = 0, vw = 0;
-    for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
+    if (!(p_d & 32)) for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {   // (rare light has no luma weight to steer)
         int2 q = px + int2(x, y); if (any(q < 0) || any(q >= size)) continue;
         float k = (x ? 1 : 2) * (y ? 1 : 2); var += t_a.Load(int3(q, 0)).a * k; vw += k;
     }
     // p_d bit 2: where nothing around is uncertain (fully lit, fully dark: most of a shadow picture) the luma weight
     // below lets no differing neighbour in anyway; the pixel is passed through and the 24 taps are saved.
     if ((p_d & 4) && var <= 0) { u_0[px] = c; return; }
-    float lumScale = (p_d & 32) ? 0 : 1 / (asfloat(p_c) * sqrt(max(var / vw, 0)) + 1e-3);
+    float lumScale = (p_d & 32) ? 0 : 1 / (asfloat(p_c) * sqrt(max(var / max(vw, 1), 0)) + 1e-3);
     // the direction through a pixel is linear in the pixel before it is normalised (the far plane is a plane): three
     // unprojections here instead of one a tap
     float3 ray0 = Unproject(NdcOf(0.5), 1) - g_cameraPos, rayX = (Unproject(NdcOf(float2(1.5, 0.5)), 1) - g_cameraPos - ray0) * p_a, rayY = (Unproject(NdcOf(float2(0.5, 1.5)), 1) - g_cameraPos - ray0) * p_a;

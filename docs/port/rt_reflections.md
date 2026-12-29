@@ -382,7 +382,11 @@ Fixed:
   4 x 4 block holds no wanted pixel that does not face up): four probes 192 units away along the world's axes
   drop from 48 units above the surface to 48 below; if two or more land on something that faces up, the surface
   goes on at its own height and is ground (road, pavement, floor; also beside a wall, in a corner, in an alley;
-  a kerb or a slope up to 1 in 4 does not end it). A car roof or hood, a table, a crate, a machine top ends
+  a kerb or a slope up to 1 in 4 does not end it). A probe that starts inside another object meets that object's far
+  side from within and is not counted; the others decide, and a tie is ground. (Until 29 December 2026 such a probe
+  counted as an end: open floor with crates or pillars 192 units away on three sides was traced, small sharp-edged
+  rectangles of reflection on it. That was the car roof check's failure: 1,518 floor pixels, now 497 of 250,735.)
+  A car roof or hood, a table, a crate, a machine top ends
   within reach on at least three sides and stands over 48 units above what is around it: traced. Lost: tops lower
   than 48 units, and the middle of a top longer than 384 units along a world axis (a bus roof). Cost: four rays of
   96 units for a traced-grid pixel that faces up, not measured on the card. Because ground has no traced pixels,
@@ -682,6 +686,9 @@ each went (`Reflections::HitDistance`: 0 no ray, 65504 it met nothing) with the 
 the block's size and the others show nothing. That is right on average and no two pixels ever share a ray. (A ray shared by 2 x 2 pixels was tried as well: white dots on the ceiling.) The
 trace is dispatched a thread a block, so that the card's waves are full; a thread a pixel saved next to nothing.
 One pixel in 8 was tried and dropped: it speckles visibly.
+2 and 4 also lose light where little of it reaches the metal (29 December 2026, a vent in a dark corner of Vault 88, mean grey level): every pixel 16.6; 1 in 2 14.9;
+1 in 4 14.9 without the limit and 14.3 with it. With a ray for every pixel and `F4RHI_RTREFLECT_RARE=0` it is 15.0 as well: rare bright rays are averaged by
+themselves only at a ray for every pixel (`rt_reflect.cpp`, `sparse_ <= 1`), and Ray Reconstruction drops part of what is not.
 
 **The limit** (`F4RHI_RTREFLECT_LIMIT`). A ray that comes back from right beside a lamp can be far brighter than its neighbours and shows as a white speck for a frame. With one ray in four
 pixels it is held to twice the brightest traced neighbour. With more rays the limit brings nothing and takes 3 to 5 % of the light, so it is off.
