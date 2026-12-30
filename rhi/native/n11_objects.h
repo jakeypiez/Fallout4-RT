@@ -128,6 +128,9 @@ inline void ReportLoss(Device* dev, const char* where)
 {
     if (dev->lossSaid.exchange(true)) return;
     Log("native: device lost, noticed at %s: reason 0x%08lx", where, dev->d12->GetDeviceRemovedReason());
+    // What Direct3D's checks said since the last present (F4RHI_D3D12_DEBUG=1), first of all: the game seldom lives to the next one.
+    { ComPtr<ID3D12InfoQueue> iq; if (SUCCEEDED(dev->d12.As(&iq))) { const UINT64 n = iq->GetNumStoredMessages(); Log("  Direct3D's checks: %llu messages since the last present", (unsigned long long)n);
+        for (UINT64 i = n > 60 ? n - 60 : 0; i < n; ++i) { SIZE_T len = 0; if (FAILED(iq->GetMessage(i, nullptr, &len)) || !len) continue; std::vector<char> buf(len); auto* m = reinterpret_cast<D3D12_MESSAGE*>(buf.data()); if (SUCCEEDED(iq->GetMessage(i, m, &len))) Log("  d3d12 [at the loss]: %.900s", m->pDescription); } } }
     ComPtr<ID3D12DeviceRemovedExtendedData> dred; if (FAILED(dev->d12.As(&dred))) return;
     // hitch-s1d: every operation by name; the first stopped list (the one the GPU was in) whole, from command 0, with
     // the markers' names (f4rhi writes one a list and one after each pass's dispatch when N11_DRED=1); the others around their stop.

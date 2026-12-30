@@ -354,6 +354,32 @@ inline bool Info(int index, F4RhiOptionInfo* out)
     return true;
 }
 
+// ---- diagnostics ----
+// Switches for finding a fault, which f4rhi.ini may hold as well (the game's launcher passes no environment along):
+// F4RHI_D3D12_DEBUG=1 (Direct3D's own checks, slow) and N11_DRED=1 (the last commands of the card, cheap). They are read
+// straight from the environment in many places, so a line of the file is put there, unless it is set already. Called once
+// by f4rhi.dll at the start of its DllMain. Returns how many were taken from the file; `names`: which.
+inline int StartDiagnostics(char* names, size_t size)
+{
+    static const char* const k[] = { "F4RHI_D3D12_DEBUG", "N11_DRED" }; Table& t = T(); int taken = 0; if (size) names[0] = 0;
+    for (const char* name : k) {
+        const size_t len = strlen(name);
+        for (const char* line = t.extra; line && *line; ) {
+            const char* p = line; while (*p == ' ' || *p == '\t') ++p;
+            if (!strncmp(p, name, len)) {
+                p += len; while (*p == ' ' || *p == '\t') ++p;
+                if (*p == '=') {
+                    ++p; while (*p == ' ' || *p == '\t') ++p;
+                    SetLastError(ERROR_SUCCESS); const bool set = GetEnvironmentVariableA(name, nullptr, 0) || GetLastError() != ERROR_ENVVAR_NOT_FOUND;
+                    if (*p == '1' && !set && SetEnvironmentVariableA(name, "1")) { ++taken; strncat_s(names, size, " ", _TRUNCATE); strncat_s(names, size, name, _TRUNCATE); }
+                }
+            }
+            line = strchr(line, '\n'); if (line) ++line;
+        }
+    }
+    return taken;
+}
+
 // ---- release defaults ----
 // Called once by f4rhi.dll at the start of its DllMain, before anything reads a switch (f4rhi.cpp). Returns whether the
 // play configuration is now the default. It is not when F4RHI_DEFAULTS=0, or when F4RHI_MODE names another mode than
