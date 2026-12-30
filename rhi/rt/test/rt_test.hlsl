@@ -29,6 +29,7 @@ void gbuffer(uint3 id : SV_DispatchThreadID)
     u_1[px] = float4(nv.xy / sqrt(8 * (1 - nv.z)) + 0.5, 0, 0);
     if (h.inst == 5) at -= float3(g_ambX.w, g_ambY.w, g_ambZ.w);   // the test's one moving object (the bar): where this point of it was last frame
     float4 c = mul(g_worldToPrevClip, float4(at, 1));
+    if (g_pad1 < 0 && px.y > g_size.y * 0.75) { u_0[px] = 0.5 * g_depthMin; u_1[px] = 0.5; u_2[px] = 0; return; }   // a stand-in for the arms and the weapon in first person (rt_test_moving.inl): nearer than the world's depths, and moving with the camera
     u_2[px] = float4(float2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5) - (px + 0.5 - g_jitter) * g_invSize, 0, 0);   // previous minus present position, neither with the jitter (the pixel centre is where the point was drawn: its unjittered position is that minus the jitter)
 }
 

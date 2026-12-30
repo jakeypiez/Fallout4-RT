@@ -70,14 +70,19 @@ void temporal(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 in
     if (g_flags & RT_FLAG_JITTER_EXACT) pp += (g_prevJitter - g_jitter) / p_a;
     int2 ip = int2(floor(pp)); float2 f = pp - ip;
     float3 view = ViewDir(fpx + 0.5), pos = g_cameraPos + view * geo.w;
-    float expect = length(pos - g_prevCameraPos);
+    // The arms and the weapon in first person go where the camera goes: what one of their pixels shows was as far from last
+    // frame's camera as it is from this one's. Measured from where the camera was, as the world is below, they failed the
+    // distance test at every step of the player and began again from one ray a pixel: white dots on the weapon while walking.
+    const bool held = t_depth.Load(int3(fpx, 0)) <= g_depthMin;
+    float expect = held ? geo.w : length(pos - g_prevCameraPos);
     float tol = expect * (0.01 + 2.0 * p_a * g_invSize.y / max(abs(dot(geo.xyz, view)), 0.02));   // looser on surfaces seen edge-on, whose depth changes fast across a pixel
     // A surface that moves by itself (a character, a door): where a still surface at this point would have been last
     // frame differs from where the game's motion vector says this one was. The distance test above assumes it stood
     // still, and would throw its history away every frame it moves toward or away from the camera faster than the
     // tolerance; for such pixels the test only asks for last frame's surface there to be at a like distance (10 %),
     // which still rejects the background a moving thing uncovers.
-    if (!(g_flags & RT_FLAG_STATIC_HISTORY)) {
+    if (held) tol = max(tol, 0.1 * expect);
+    else if (!(g_flags & RT_FLAG_STATIC_HISTORY)) {
         float4 sc = mul(g_worldToPrevClip, float4(pos, 1));
         if (sc.w > 0) { float2 still = float2(sc.x / sc.w * 0.5 + 0.5, 0.5 - sc.y / sc.w * 0.5);
                         if (length((prevUvTrue - still) * g_size) > 0.75) tol = max(tol, 0.1 * expect); }

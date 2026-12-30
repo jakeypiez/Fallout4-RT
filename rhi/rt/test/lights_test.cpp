@@ -34,7 +34,7 @@
 static ComPtr<ID3D12Resource> gAlbedo, gMaterial, gRef0, gRef1, gRef2, ref33, ref34, psCb;
 static ComPtr<ID3D12PipelineState> psoG1, psoG2, psoRef, psPso[8];
 static ComPtr<ID3D12RootSignature> psRoot; static ComPtr<ID3D12DescriptorHeap> psSrvHeap, psRtvHeap; static unsigned char* psCbAt;
-static size_t iMove = 0, iBody = 0, iShade = 0, iPanel = 0, iBlock = 0, iPlayer = 0; static std::vector<rtp::Light> lamps; static UINT lampsWere = 0; static UINT maxCell = 0;
+static size_t iMove = 0, iBody = 0, iShade = 0, iPanel = 0, iBlock = 0, iPlayer = 0, iScreen = 0, iShade2 = 0; static std::vector<rtp::Light> lamps; static UINT lampsWere = 0; static UINT maxCell = 0;
 static UINT TW = 3840, TH = 2160;   // the game's targets; W x H (rt_test.cpp) is the rectangle rendered into
 // A texture read back, cut to the rendered rectangle.
 static Img RB(ID3D12Resource* r)
@@ -79,6 +79,11 @@ static void BuildRoom()
     iBlock = objects.size(); { Object& o = LBox(0.5f, 0.5f, 0.5f, 0.3f, -165, -135, 500, 530, 0, 70); o.on = false; }
     // check 23: everything of the player (arms, weapon, body) as one box around the camera, 40 units and more from the player's light, with the player's mask bit alone
     iPlayer = objects.size(); { Object& o = LBox(0.5f, 0.4f, 0.3f, 0.3f, -590, -490, -570, -470, 40, 230); o.mask = rtp::MASK_PLAYER; o.on = false; }
+    // a screen standing free in the room, 300 wide (check 24: a wall with ends)
+    iScreen = objects.size(); { Object& o = LBox(0.5f, 0.5f, 0.5f, 0.3f, -300, -292, 100, 400, 0, 300); o.on = false; }
+    // a shade seen from its inside too, as the game's are, and two things beside it that end 4 units before its side's plane, 48 units along and 48 below (the same check)
+    iShade2 = objects.size(); { Object& o = LBox(0.8f, 0.75f, 0.6f, 0.3f, -220, -180, -20, 20, 220, 260); o.inst.flags |= rtp::INST_TWOSIDED; o.on = false; }
+    { Object& o = LBox(0.5f, 0.4f, 0.3f, 0.3f, -184, -170, 26, 70, 215, 265); o.on = false; } { Object& o = LBox(0.5f, 0.4f, 0.3f, 0.3f, -184, -170, -22, 22, 168, 214); o.on = false; }
     for (Object& o : objects) {
         o.inst.attrBase = (UINT)triAttr.size();
         for (size_t t = 0; t + 2 < o.idx.size(); t += 3) triAttr.push_back(OctEncode(Norm(Cross(o.v[o.idx[t + 1]] - o.v[o.idx[t]], o.v[o.idx[t + 2]] - o.v[o.idx[t]]))));
@@ -119,7 +124,7 @@ static void SetLamps(const std::vector<rtp::Light>& l, const std::vector<int>* n
     if (span > kBoxBase) { printf("FAILED: too many lamps\n"); exit(2); }
     std::vector<rtp::Light> buf(span); for (UINT i = 0; i < span; ++i) { if (i < n) buf[i] = l[i]; else buf[i] = {};
         int now = nowOfPrev ? (i < nowOfPrev->size() ? (*nowOfPrev)[i] : -1) : (i < n ? (int)i : -1);
-        buf[i].flags = (buf[i].flags & 0xffff) | ((UINT)(now + 1) << 16); }
+        buf[i].flags = (buf[i].flags & (0xffff | rtp::LIGHT_GOBO)) | ((UINT)(now + 1) << 16); }
     if (span) memcpy(lightAt, buf.data(), span * sizeof(rtp::Light));
     lightsSet = n; lampsWere = n; const float centre[3] = { -200, 0, 150 };
     rtp::BuildLightGrid(l.data(), n, centre, 8000, gridConstants, gridData, 32); gridConstants.lightCount = n;
@@ -151,7 +156,7 @@ static ComPtr<ID3D12Resource> sigTex; static int sigJobs;   // the "lights signa
 // (passSamples, per pass each timed frame, is rt_test.cpp's)
 struct LOpt { UINT lsFlags = rtp::LS_SPATIAL | rtp::LS_CENTRE | rtp::LS_FP_MATRIX, candidates = 32, view = 0, maxM = 20; float lightSize = 0, bodySize = 0, fillSize = 0; bool denoise = true, specular = true, fpBall = false;
     bool half = true, raw = false, signal = false; UINT atrous = 3; float jitter[2] = { 0, 0 }, prevJitter[2] = { 0, 0 };   // jitter: the projection's shift in pixels (rtp::Constants::jitter)
-    V3 shift = { 0, 0, 0 }, was = { 0, 0, 0 }; UINT refRays = 0, refIndex = 0; float pad2 = 0, pad1 = 0; };   // pad1: rtp::PipboyOptions   // pad2: rtp::PipboyConstant (the player's own light), 0: none   // refRays: the brute force runs instead of the pass (into gRef0..2)
+    V3 shift = { 0, 0, 0 }, was = { 0, 0, 0 }; UINT refRays = 0, refIndex = 0; float pad2 = 0, pad1 = 0; UINT flags = 0; };   // pad1: rtp::PipboyOptions   // pad2: rtp::PipboyConstant (the player's own light), 0: none   // refRays: the brute force runs instead of the pass (into gRef0..2)
 static rtp::Frame MakeFrame(const Camera& cam, const Camera& prev, const LOpt& o)
 {
     rtp::Frame f; f.depth = gDepth.Get(); f.normal = gNormal.Get(); f.motion = gMotion.Get();
@@ -163,7 +168,7 @@ static rtp::Frame MakeFrame(const Camera& cam, const Camera& prev, const LOpt& o
     for (int i = 0; i < 16; ++i) { c.clipToWorld[i] = (float)m[i]; c.worldToPrevClip[i] = (float)prev.worldToClip[i]; c.viewToWorld[i] = cam.viewToWorld[i]; }
     memcpy(c.jitter, o.jitter, 8); memcpy(c.prevJitter, o.prevJitter, 8);
     memcpy(c.cameraPos, &cam.eye, 12); memcpy(c.prevCameraPos, &prev.eye, 12); c.depthMin = kDepthMin; c.frame = frameIndex++;
-    c.flags = o.fpBall ? 0x10000u : 0u; c.size[0] = (float)W; c.size[1] = (float)H; c.invSize[0] = 1.0f / W; c.invSize[1] = 1.0f / H;
+    c.flags = (o.fpBall ? 0x10000u : 0u) | o.flags; c.size[0] = (float)W; c.size[1] = (float)H; c.invSize[0] = 1.0f / W; c.invSize[1] = 1.0f / H;
     c.shadowSpp = 1; c.giSpp = 1; c.lightCount = lightsSet; c.rayBias = 1.0f; c.giRayLength = 1e5f; c.giClamp = 50; c.shadowRayLength = 1e5f;
     memcpy(c.gridMin, gridConstants.gridMin, sizeof c.gridMin); c.gridInvCell = gridConstants.gridInvCell; memcpy(c.gridDim, gridConstants.gridDim, sizeof c.gridDim);
     c.tableTex = ~0u; c.litScale = 3; c.biasGrow = 0.002f; c.biasMax = 4; c.lightEven = 0.25f;
@@ -497,11 +502,12 @@ static void PipboyCheck(const Camera& cam, const std::string& out)
     }
     objects[iPlayer].on = false; SetLamps(RoomLamps(20, false)); passes.ResetHistory(); LFrame(cam, cam, LOpt()); albedoImg = RB(gAlbedo.Get());
 }
+#include "lights_test_gobo.inl"   // check 24
 int main(int argc, char** argv)
 {
-    std::string out = ".local\\lights_test"; bool timeOnly = false, pipOnly = false;   // -pipboy: check 23 alone (with RT_WARP=1 and a small -size it runs on the software adapter)
+    std::string out = ".local\\lights_test"; bool timeOnly = false, pipOnly = false, goboOnly = false;   // -pipboy: check 23 alone (with RT_WARP=1 and a small -size it runs on the software adapter)
     W = 2560; H = 1440;   // the default: 3840 x 2160 at DLSS quality (rt_test.cpp's own default is the full 3840 x 2160)
-    for (int i = 1; i < argc; ++i) { if (!strcmp(argv[i], "-time")) timeOnly = true; else if (!strcmp(argv[i], "-pipboy")) pipOnly = true; else if (!strcmp(argv[i], "-size") && i + 2 < argc) { W = (UINT)atoi(argv[i + 1]); H = (UINT)atoi(argv[i + 2]); i += 2; }
+    for (int i = 1; i < argc; ++i) { if (!strcmp(argv[i], "-time")) timeOnly = true; else if (!strcmp(argv[i], "-pipboy")) pipOnly = true; else if (!strcmp(argv[i], "-gobo")) goboOnly = true; else if (!strcmp(argv[i], "-size") && i + 2 < argc) { W = (UINT)atoi(argv[i + 1]); H = (UINT)atoi(argv[i + 2]); i += 2; }
         else if (!strcmp(argv[i], "-target") && i + 2 < argc) { TW = (UINT)atoi(argv[i + 1]); TH = (UINT)atoi(argv[i + 2]); i += 2; } else out = argv[i]; }
     if (TW < W) TW = W; if (TH < H) TH = H;   RW = W; RH = H;   // (rt_test.cpp's helpers: here W x H is the rendered rectangle and the camera's picture, TW x TH the targets)
     CreateDirectoryA(".local", nullptr); CreateDirectoryA(out.c_str(), nullptr); out += "\\"; setvbuf(stdout, nullptr, _IONBF, 0);
@@ -558,7 +564,7 @@ int main(int argc, char** argv)
         Expect(ms[0] < limit && ms[1] < limit && ms[2] < limit, "the pass costs %.2f / %.2f / %.2f ms with 20 / 200 / 1,000 lamps (at this size: %s)", ms[0], ms[1], ms[2], LimitText(limit).c_str());
         Expect(ms[2] < ms[0] * 3, "50 times the lamps cost %.2f times the time (the cost follows lights a pixel, not lights)", ms[2] / ms[0]);
     };
-    if (pipOnly) { PipboyCheck(cam, out); printf("\n%s (%d failed). Pictures in %s\n", failures ? "FAILED" : "ALL PASSED", failures, out.c_str()); return failures ? 1 : 0; }
+    if (pipOnly || goboOnly) { if (pipOnly) PipboyCheck(cam, out); if (goboOnly) GoboCheck(cam, out); printf("\n%s (%d failed). Pictures in %s\n", failures ? "FAILED" : "ALL PASSED", failures, out.c_str()); return failures ? 1 : 0; }
     if (timeOnly) { timings(); printf("\n%s (%d failed)\n", failures ? "FAILED" : "ALL PASSED", failures); return failures ? 1 : 0; }
 
     // ---- 1. the look: against the game's lamp shader -----------------------------------------------------------------
@@ -1155,6 +1161,7 @@ int main(int argc, char** argv)
         objects[iPanel].on = false; objects[iBlock].on = false; SetLamps(RoomLamps(20, false)); passes.ResetHistory();
     }
     PipboyCheck(cam, out);
+    GoboCheck(cam, out);
     timings();    printf("\n%s (%d failed). Pictures in %s\n", failures ? "FAILED" : "ALL PASSED", failures, out.c_str());
     return failures ? 1 : 0;
 }

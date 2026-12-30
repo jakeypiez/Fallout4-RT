@@ -44,7 +44,8 @@ All of it needs `F4RHI_LIGHTSHADOWS=1`. The settings are in `rhi\f4rhi.cpp` (`Pi
 ## 3. Design decisions
 
 1. **Taken, pattern lost.** A taken light is not drawn by the game (stage 1 answers 1 and the game's loop skips it), so
-   the sphere is never drawn underneath. The pass has no projected textures: the Pip-Boy light's and the headlamps'
+   the sphere is never drawn underneath. The pass takes these lights without their picture (other
+   lamps keep theirs since 2026-12-30, `rt_lights.md` 3.1): the Pip-Boy light's and the headlamps'
    patterns are not shown while the switch is on. Whether that is missed has to be seen in the game.
 2. **Where the rays go (first person): a fixed place in the camera's frame**, not the game's. The game's place rides
    on the arms' idle animation, so every shadow in the room would sway with it; a light at the eye throws every shadow

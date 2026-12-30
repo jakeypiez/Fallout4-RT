@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdio>
 #include "rt_refl_trace_cs.h"
+#include "rt_refl_trace_lean_cs.h"
 #include "rt_refl_temporal_cs.h"
 #include "rt_refl_atrous_cs.h"
 #include "rt_refl_resolve_cs.h"
@@ -31,7 +32,7 @@ struct ReflCb {                    // rt_reflect.hlsl: ReflCb
     float limit; UINT rareHistory; float rareBlur, pad3;
 };
 static_assert(sizeof(ReflCb) == 256, "ReflCb must match rt_reflect.hlsl");
-enum { P_TRACE, P_TEMPORAL, P_ATROUS, P_RESOLVE, P_WATER, P_COUNT };
+enum { P_TRACE, P_TEMPORAL, P_ATROUS, P_RESOLVE, P_WATER, P_TRACE_LEAN, P_COUNT };
 enum : UINT { REFL_REUSE = 1, REFL_SKYCUBE = 2, REFL_ENVONLY = 4, REFL_NOVIRTUAL = 8, REFL_W_VANILLA = 16, REFL_W_GGX = 32, REFL_ENVMAP = 64, REFL_MISSKEEP = 128, REFL_PICK = 256, REFL_W_ENVSCALE = 512, REFL_SOFTGATE = 4096, REFL_STEADY = 8192, REFL_METAL = 16384, REFL_RAWOUT = 32768, REFL_WATER = 1024, REFL_NOGROUND = 2048 };
 enum { kCbSlots = 64, kCbHalf = 768, kCbSize = 2 * kCbHalf };   // a slot: RtCb, then ReflCb (768 as rt_passes.cpp's slot: rtp::Constants is 576 bytes since the merge with w3-rtscale and w3-lights)
 static_assert(sizeof(Constants) <= kCbHalf, "the constants no longer fit their half of a slot");
@@ -97,7 +98,7 @@ bool Reflections::Init(ID3D12Device5* device, UINT width, UINT height, UINT maxM
     pass[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; pass[1].NumDescriptors = 6; pass[1].BaseShaderRegister = 20; pass[1].OffsetInDescriptorsFromTableStart = 10;
     pass[2].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV; pass[2].NumDescriptors = kUavs; pass[2].BaseShaderRegister = 0; pass[2].OffsetInDescriptorsFromTableStart = kSrvs;
     mat.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; mat.NumDescriptors = maxTex_; mat.BaseShaderRegister = 0; mat.RegisterSpace = 1;
-    D3D12_ROOT_PARAMETER p[11] = {};
+    D3D12_ROOT_PARAMETER p[12] = {};
     p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; p[0].Descriptor.ShaderRegister = 0;
     p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS; p[1].Constants.ShaderRegister = 1; p[1].Constants.Num32BitValues = 4;
     for (int i = 0; i < 4; ++i) { p[2 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; p[2 + i].Descriptor.ShaderRegister = i; }
@@ -106,14 +107,16 @@ bool Reflections::Init(ID3D12Device5* device, UINT width, UINT height, UINT maxM
     p[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; p[8].Descriptor.ShaderRegister = 14;
     p[9].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; p[9].Descriptor.ShaderRegister = 3;
     p[10].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; p[10].Descriptor.ShaderRegister = 26;   // t_waterTris
+    p[11].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV; p[11].Descriptor.ShaderRegister = 9;      // u9 the walls close to the lamps (Frame::lampNear)
     D3D12_STATIC_SAMPLER_DESC s = {}; s.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR; s.AddressU = s.AddressV = s.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP; s.MaxLOD = D3D12_FLOAT32_MAX;
-    D3D12_ROOT_SIGNATURE_DESC rd = {}; rd.NumParameters = 11; rd.pParameters = p; rd.NumStaticSamplers = 1; rd.pStaticSamplers = &s;
+    D3D12_ROOT_SIGNATURE_DESC rd = {}; rd.NumParameters = 12; rd.pParameters = p; rd.NumStaticSamplers = 1; rd.pStaticSamplers = &s;
     ComPtr<ID3DBlob> blob, err;
     if (FAILED(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1_0, &blob, &err)) ||
         FAILED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root_)))) { error_ = "root signature"; return false; }
 
     static const struct { const unsigned char* code; size_t size; } shaders[P_COUNT] = {
-        { kRtReflTraceCs, sizeof kRtReflTraceCs }, { kRtReflTemporalCs, sizeof kRtReflTemporalCs }, { kRtReflAtrousCs, sizeof kRtReflAtrousCs }, { kRtReflResolveCs, sizeof kRtReflResolveCs }, { kRtReflWaterCs, sizeof kRtReflWaterCs } };
+        { kRtReflTraceCs, sizeof kRtReflTraceCs }, { kRtReflTemporalCs, sizeof kRtReflTemporalCs }, { kRtReflAtrousCs, sizeof kRtReflAtrousCs }, { kRtReflResolveCs, sizeof kRtReflResolveCs }, { kRtReflWaterCs, sizeof kRtReflWaterCs }, { kRtReflTraceLeanCs, sizeof kRtReflTraceLeanCs } };
+    static_assert(P_COUNT == sizeof pso_ / sizeof pso_[0], "rt_reflect.h: pso_");
     for (int i = 0; i < P_COUNT; ++i) {
         if (i == P_WATER && !settings.water) continue;
         D3D12_COMPUTE_PIPELINE_STATE_DESC d = {}; d.pRootSignature = root_.Get(); d.CS.pShaderBytecode = shaders[i].code; d.CS.BytecodeLength = shaders[i].size;
@@ -174,6 +177,7 @@ void Reflections::Bind(ID3D12GraphicsCommandList4* list)
     list->SetComputeRootShaderResourceView(4, f.triAttr ? f.triAttr : none);
     list->SetComputeRootShaderResourceView(5, f.lights ? f.lights : none);
     list->SetComputeRootShaderResourceView(8, f.lightGrid ? f.lightGrid : none);
+    if (f.lampNear) list->SetComputeRootUnorderedAccessView(11, f.lampNear);
     list->SetComputeRootShaderResourceView(10, waterNow_ ? waterBuf_->GetGPUVirtualAddress() + (UINT64)(cur_ % kFrameSets) * kWaterTriangles * 36 : none);
     D3D12_GPU_DESCRIPTOR_HANDLE mat = heap_->GetGPUDescriptorHandleForHeapStart(); mat.ptr += (UINT64)kFrameSets * kPasses * kSlots * inc_;
     list->SetComputeRootDescriptorTable(7, mat);
@@ -239,6 +243,8 @@ void Reflections::Prepare(ID3D12GraphicsCommandList4* list, const ReflectFrame& 
     lastScale_[0] = scale[0]; lastScale_[1] = scale[1];
     Constants& c = frame_.scene.c;
     if (!frame_.scene.lights || !frame_.scene.lightGrid) { if (!frame_.scene.lights) c.lightCount = 0; c.gridDim[0] = c.gridDim[1] = c.gridDim[2] = 0; }
+    c.pathGo = 0;   // (every reflected path makes its second bounce: rt_path.hlsli)
+    if (!frame_.scene.lampNear) c.flags &= ~(FLAG_LAMPWALLS | FLAG_LAMPWALLS_GI);
     c.flags &= ~(FLAG_FEEDBACK | FLAG_LIT);   // (the indirect-light pass's; nothing here reads them)
 
     ReflCb r = {};
@@ -308,7 +314,7 @@ void Reflections::Run(ID3D12GraphicsCommandList4* list, const ReflectFrame& fram
     }
     if ((int)rare != rareMode_) { reset_ = true; rareMode_ = rare; }   // (just switched on: what the textures hold is old)
     const UINT cu = rawMade_ && !rare ? 0u : cur_ & 1, pr = cu ^ 1; geoAt_ = cu;
-    { Tex* srv[6] = {}; Tex* uav[3] = { &raw_, &geo_[cu], nullptr }; const UINT bx = sparse_ > 1 ? 2 : 1, by = sparse_ > 2 ? 2 : 1; Dispatch(list, P_TRACE, "reflect trace", (tw_ + bx - 1) / bx, (th_ + by - 1) / by, srv, uav, 0); }   // (sparse: a thread a block)
+    { Tex* srv[6] = {}; Tex* uav[3] = { &raw_, &geo_[cu], nullptr }; const UINT bx = sparse_ > 1 ? 2 : 1, by = sparse_ > 2 ? 2 : 1; Dispatch(list, settings.lean && Lean(frame_.scene.c) ? P_TRACE_LEAN : P_TRACE, "reflect trace", (tw_ + bx - 1) / bx, (th_ + by - 1) / by, srv, uav, 0); }   // (sparse: a thread a block)
     if (waterNow_) { Tex* srv[6] = {}; Tex* uav[3] = { &wraw_, &wgeo_, nullptr }; Dispatch(list, P_WATER, "reflect water", tw_, th_, srv, uav, 0); }
     Tex* smooth = nullptr;
     if (rare) {

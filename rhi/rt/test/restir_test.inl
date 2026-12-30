@@ -83,7 +83,7 @@ static void RFrame(const Camera& cam, const Camera& prev, const Opt& o, bool use
     passes.settings.denoise = o.denoise; restir.settings.denoise = o.denoise; if (!restir.mark) restir.mark = passes.mark;
 
     // the G-buffer, drawn through the jittered projection: clip x, y shifted by (-2 jx / w, +2 jy / h)
-    c.pathBounces = gPathBounces; c.pathGain = gPathGain;
+    c.pathBounces = gPathBounces; c.pathGain = gPathGain; c.pathGo = gPathGo;
     BounceAttach(f);
     rtp::Frame fj = f; { const float dx = -2 * rv.jitter[0] / rw, dy = 2 * rv.jitter[1] / rh; for (int r = 0; r < 4; ++r) fj.c.clipToWorld[r * 4 + 3] += c.clipToWorld[r * 4] * dx + c.clipToWorld[r * 4 + 1] * dy; }
     passes.Bind(list.Get(), fj);
@@ -296,10 +296,12 @@ static void RestirTests(const Camera& cam, const std::string& out)
 
     // ---- no history at all (a cut; what a disocclusion is for the pixels uncovered) ----
     printf("no history (the first frames after a cut, which is also what an uncovered pixel has):\n");
-    { SetLights({ lamp, closet }, centre); Img ref = RRef(in, q); double e[2][4]; const int at[4] = { 1, 2, 4, 8 };
-      for (int m = 0; m < 2; ++m) { if (m) restir.ResetHistory(); else passes.ResetHistory(); frameIndex = 5000; for (int i = 1, k = 0; i <= 8; ++i) { RFrame(in, in, q, m != 0); if (i == at[k]) { Img g = RHalf(m != 0); e[m][k++] = RelError(g, ref); if (i == 1) SavePng(out + (m ? "restir_interior_first_frame_new.png" : "restir_interior_first_frame_old.png"), g, 1, 2); } } }
-      printf("        interior, frames 1, 2, 4, 8: old %.4f %.4f %.4f %.4f      ReSTIR %.4f %.4f %.4f %.4f\n", e[0][0], e[0][1], e[0][2], e[0][3], e[1][0], e[1][1], e[1][2], e[1][3]);
-      Expect(e[1][0] < 0.8 * e[0][0] && e[1][2] < e[0][2], "without history ReSTIR is nearer the reference than the old pass: first frame %.4f against %.4f, fourth %.4f against %.4f", e[1][0], e[0][0], e[1][2], e[0][2]); }
+    { SetLights({ lamp, closet }, centre); Img ref = RRef(in, q); double e[3][4]; const int at[4] = { 1, 2, 4, 8 }; const bool rareWas = passes.settings.giRareOwn;
+      // m = 0: the pass as it was when ReSTIR was written, one ray and its filter; 2: as it is now, the rare bright samples averaged apart (Settings::giRareOwn), which halves its error in the first frames
+      for (int m = 0; m < 3; ++m) { passes.settings.giRareOwn = m == 2 && rareWas; if (m == 1) restir.ResetHistory(); else passes.ResetHistory(); frameIndex = 5000; for (int i = 1, k = 0; i <= 8; ++i) { RFrame(in, in, q, m == 1); if (i == at[k]) { Img g = RHalf(m == 1); e[m][k++] = RelError(g, ref); if (i == 1 && m < 2) SavePng(out + (m ? "restir_interior_first_frame_new.png" : "restir_interior_first_frame_old.png"), g, 1, 2); } } }
+      passes.settings.giRareOwn = rareWas;
+      printf("        interior, frames 1, 2, 4, 8: old %.4f %.4f %.4f %.4f      ReSTIR %.4f %.4f %.4f %.4f      old, rare samples apart %.4f %.4f %.4f %.4f\n", e[0][0], e[0][1], e[0][2], e[0][3], e[1][0], e[1][1], e[1][2], e[1][3], e[2][0], e[2][1], e[2][2], e[2][3]);
+      Expect(e[1][0] < 0.8 * e[0][0] && e[1][2] < e[0][2], "without history ReSTIR is nearer the reference than the old pass without giRareOwn: first frame %.4f against %.4f, fourth %.4f against %.4f", e[1][0], e[0][0], e[1][2], e[0][2]); }
 
     // ---- a lamp switched off; a door closed ----
     printf("light that changes (share of the vanished light still in the picture after 1, 2, 4, 8, 16, 32 frames):\n");

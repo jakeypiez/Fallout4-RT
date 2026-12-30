@@ -10,6 +10,7 @@
 #include "rt_prep_cs.h"
 #include "rt_shadow_cs.h"
 #include "rt_gi_trace_cs.h"
+#include "rt_gi_trace_lean_cs.h"
 #include "rt_gi_upsample_cs.h"
 #include "rt_gi_downsample_cs.h"
 #include "rt_temporal_cs.h"
@@ -19,6 +20,7 @@
 #include "rt_lights_resolve_cs.h"
 #include "rt_lights_down_cs.h"
 #include "rt_lights_census_cs.h"
+#include "rt_lights_walls_cs.h"
 
 using Microsoft::WRL::ComPtr;
 namespace rtp {
@@ -26,7 +28,7 @@ namespace rtp {
 static_assert(sizeof(Constants) == 608, "Constants must match RtCb in rt_common.hlsli");
 static_assert(sizeof(Light) == 64, "Light must match RtLight in rt_common.hlsli");
 static_assert(sizeof(Instance) == 64, "Instance must match RtInstance in rt_common.hlsli");
-enum { P_PREP, P_SHADOW, P_GI_TRACE, P_GI_UPSAMPLE, P_TEMPORAL, P_ATROUS, P_LS_TRACE, P_LS_ACCUMULATE, P_LS_RESOLVE, P_LS_DOWN, P_LS_CENSUS, P_GI_DOWNSAMPLE, P_COUNT };
+enum { P_PREP, P_SHADOW, P_GI_TRACE, P_GI_UPSAMPLE, P_TEMPORAL, P_ATROUS, P_LS_TRACE, P_LS_ACCUMULATE, P_LS_RESOLVE, P_LS_DOWN, P_LS_CENSUS, P_GI_DOWNSAMPLE, P_LS_WALLS, P_GI_TRACE_LEAN, P_COUNT };
 enum { kFrameSets = 4, kCbSlots = 64, kCbSize = 768 };
 const D3D12_RESOURCE_STATES kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, kWrite = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 
@@ -144,7 +146,7 @@ bool Passes::Init(ID3D12Device5* device, UINT width, UINT height, UINT maxMateri
     pass[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; pass[0].NumDescriptors = kSrvs; pass[0].BaseShaderRegister = 4; pass[0].OffsetInDescriptorsFromTableStart = 0;
     pass[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV; pass[1].NumDescriptors = kUavs; pass[1].BaseShaderRegister = 0; pass[1].OffsetInDescriptorsFromTableStart = kSrvs;
     mat.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; mat.NumDescriptors = maxTex_; mat.BaseShaderRegister = 0; mat.RegisterSpace = 1;
-    D3D12_ROOT_PARAMETER p[11] = {};
+    D3D12_ROOT_PARAMETER p[12] = {};
     p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; p[0].Descriptor.ShaderRegister = 0;
     p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS; p[1].Constants.ShaderRegister = 1; p[1].Constants.Num32BitValues = 4;
     for (int i = 0; i < 4; ++i) { p[2 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; p[2 + i].Descriptor.ShaderRegister = i; }   // t0 scene, t1 instances, t2 triangle attributes, t3 lights
@@ -153,8 +155,9 @@ bool Passes::Init(ID3D12Device5* device, UINT width, UINT height, UINT maxMateri
     D3D12_STATIC_SAMPLER_DESC s = {}; s.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR; s.AddressU = s.AddressV = s.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP; s.MaxLOD = D3D12_FLOAT32_MAX;
     p[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; p[8].Descriptor.ShaderRegister = 14;   // t14 the light grid
     p[9].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV; p[9].Descriptor.ShaderRegister = 8;     // u8 the radiance cache's table (rt_cache.hlsli)
+    p[11].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV; p[11].Descriptor.ShaderRegister = 9;   // u9 the walls close to the lamps
     p[10].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; p[10].Descriptor.ShaderRegister = 3;   // b3 its constants
-    D3D12_ROOT_SIGNATURE_DESC rd = {}; rd.NumParameters = 11; rd.pParameters = p; rd.NumStaticSamplers = 1; rd.pStaticSamplers = &s;
+    D3D12_ROOT_SIGNATURE_DESC rd = {}; rd.NumParameters = 12; rd.pParameters = p; rd.NumStaticSamplers = 1; rd.pStaticSamplers = &s;
     ComPtr<ID3DBlob> blob, err;
     if (FAILED(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1_0, &blob, &err)) ||
         FAILED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root_)))) { error_ = "root signature"; return false; }
@@ -162,7 +165,8 @@ bool Passes::Init(ID3D12Device5* device, UINT width, UINT height, UINT maxMateri
     static const struct { const unsigned char* code; size_t size; } shaders[P_COUNT] = {
         { kRtPrepCs, sizeof kRtPrepCs }, { kRtShadowCs, sizeof kRtShadowCs }, { kRtGiTraceCs, sizeof kRtGiTraceCs },
         { kRtGiUpsampleCs, sizeof kRtGiUpsampleCs }, { kRtTemporalCs, sizeof kRtTemporalCs }, { kRtAtrousCs, sizeof kRtAtrousCs },
-        { kRtLightsTraceCs, sizeof kRtLightsTraceCs }, { kRtLightsAccumulateCs, sizeof kRtLightsAccumulateCs }, { kRtLightsResolveCs, sizeof kRtLightsResolveCs }, { kRtLightsDownCs, sizeof kRtLightsDownCs }, { kRtLightsCensusCs, sizeof kRtLightsCensusCs }, { kRtGiDownsampleCs, sizeof kRtGiDownsampleCs } };
+        { kRtLightsTraceCs, sizeof kRtLightsTraceCs }, { kRtLightsAccumulateCs, sizeof kRtLightsAccumulateCs }, { kRtLightsResolveCs, sizeof kRtLightsResolveCs }, { kRtLightsDownCs, sizeof kRtLightsDownCs }, { kRtLightsCensusCs, sizeof kRtLightsCensusCs }, { kRtGiDownsampleCs, sizeof kRtGiDownsampleCs }, { kRtLightsWallsCs, sizeof kRtLightsWallsCs }, { kRtGiTraceLeanCs, sizeof kRtGiTraceLeanCs } };
+    static_assert(P_COUNT == kPipelines, "rt_passes.h: kPipelines");
     for (int i = 0; i < P_COUNT; ++i) {
         D3D12_COMPUTE_PIPELINE_STATE_DESC d = {}; d.pRootSignature = root_.Get(); d.CS.pShaderBytecode = shaders[i].code; d.CS.BytecodeLength = shaders[i].size;
         if (FAILED(device->CreateComputePipelineState(&d, IID_PPV_ARGS(&pso_[i])))) { error_ = "pipeline state"; return false; }
@@ -185,7 +189,9 @@ bool Passes::Init(ID3D12Device5* device, UINT width, UINT height, UINT maxMateri
     if (FAILED(device->CreateCommittedResource(&up, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&dummy_)))) { error_ = "dummy buffer"; return false; }
     { void* z = nullptr; if (SUCCEEDED(dummy_->Map(0, nullptr, &z))) { memset(z, 0, 4096); dummy_->Unmap(0, nullptr); } }
     { D3D12_HEAP_PROPERTIES dp = {}; dp.Type = D3D12_HEAP_TYPE_DEFAULT; bd.Width = 65536; bd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;   // never read or written: the shaders touch u8 only under RT_FLAG_CACHE
-      if (FAILED(device->CreateCommittedResource(&dp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&noCache_)))) { error_ = "cache stand-in"; return false; } }
+      if (FAILED(device->CreateCommittedResource(&dp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&noCache_)))) { error_ = "cache stand-in"; return false; }
+      bd.Width = (UINT64)(kNearLists + 1) * kNearBytes;
+      if (FAILED(device->CreateCommittedResource(&dp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&lampNear_)))) { error_ = "lamp walls"; return false; } for (auto& l : nearList_) l = {}; }
 
     const DXGI_FORMAT F = DXGI_FORMAT_R16G16B16A16_FLOAT, M = DXGI_FORMAT_R16G16_FLOAT;
     const bool gi = settings.giTextures; giRaw_.r.Reset(); giFull_.r.Reset(); giPrev_.r.Reset(); giFilt_[0].r.Reset();
@@ -195,6 +201,7 @@ bool Passes::Init(ID3D12Device5* device, UINT width, UINT height, UINT maxMateri
     // the rest of the own denoiser's textures wait until it runs (OwnTextures): with NRD denoising a signal they are never made
     for (int i = 0; i < 2; ++i) { shHist_[i].r.Reset(); shMom_[i].r.Reset(); giHist_[i].r.Reset(); giMom_[i].r.Reset(); }
     shFilt_[1].r.Reset(); giFilt_[1].r.Reset(); giRawFull_.r.Reset(); (void)M;
+    giSplit_.r.Reset(); rareRaw_.r.Reset(); for (int i = 0; i < 2; ++i) { rareHist_[i].r.Reset(); rareMom_[i].r.Reset(); rareFilt_[i].r.Reset(); }
     if (!ok) { error_ = "textures"; return false; }
     return true;
 }
@@ -206,6 +213,15 @@ bool Passes::OwnTextures(UINT scale)
     if (!ok) { for (int i = 0; i < 2; ++i) { hist[i].r.Reset(); mom[i].r.Reset(); } filt[1].r.Reset(); }
     ownAt_[full ? 0 : 1] = cur_ - 2;   // new textures hold nothing
     return ok;
+}
+
+bool Passes::RareTextures()
+{
+    const DXGI_FORMAT F = DXGI_FORMAT_R16G16B16A16_FLOAT, M = DXGI_FORMAT_R16G16_FLOAT; if (rareFilt_[1].r) return true;
+    const bool ok = MakeTex(giSplit_, hw_, hh_, F) && MakeTex(rareRaw_, hw_, hh_, F) && MakeTex(rareHist_[0], hw_, hh_, F) && MakeTex(rareHist_[1], hw_, hh_, F) && MakeTex(rareMom_[0], hw_, hh_, M)
+                 && MakeTex(rareMom_[1], hw_, hh_, M) && MakeTex(rareFilt_[0], hw_, hh_, F) && MakeTex(rareFilt_[1], hw_, hh_, F);
+    if (!ok) { giSplit_.r.Reset(); rareRaw_.r.Reset(); for (int i = 0; i < 2; ++i) { rareHist_[i].r.Reset(); rareMom_[i].r.Reset(); rareFilt_[i].r.Reset(); } }
+    rareAt_ = cur_ - 2; return ok;
 }
 
 void Passes::SetMaterialTexture(UINT index, ID3D12Resource* texture, DXGI_FORMAT format)
@@ -296,7 +312,28 @@ void Passes::Bind(ID3D12GraphicsCommandList4* list, const Frame& frame)
         list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr); Use(list, blue_, kRead);
     }
     cbSlot_ = (cbSlot_ + 1) % kCbSlots; memcpy(cbAt_ + cbSlot_ * kCbSize, &frame_.c, sizeof frame_.c);
+    frame_.lampNear = 0;
     Restore(list);
+    LampWalls(list);
+}
+// The walls close to each lamp of this frame's list (rt_lights.hlsl walls; rt_common.hlsli LampWallAt), once for each list a
+// frame. The buffer is only ever used as a writable one: no state to change, a barrier after the writes is all.
+D3D12_GPU_VIRTUAL_ADDRESS Passes::LampNear(D3D12_GPU_VIRTUAL_ADDRESS lights) const
+{
+    int at = kNearLists; UINT64 last = 0;   // (asked for after End() too, when cur_ has moved on by one)
+    if (lights) for (int i = 0; i < kNearLists; ++i) if (nearList_[i].lights == lights && nearList_[i].frame >= cur_ && nearList_[i].frame > last) { at = i; last = nearList_[i].frame; }
+    return lampNear_->GetGPUVirtualAddress() + (UINT64)at * kNearBytes;   // (the last one is never written, and new memory is zeros: no wall for any lamp)
+}
+void Passes::LampWalls(ID3D12GraphicsCommandList4* list)
+{
+    const bool wanted = (frame_.c.flags & (FLAG_LAMPWALLS | FLAG_LAMPWALLS_GI)) != 0 && frame_.lights && frame_.c.lightCount;
+    if (!wanted) return;
+    bool have = false; for (const auto& l : nearList_) if (l.lights == frame_.lights && l.frame == cur_ + 1ull) have = true;
+    if (!have) { nearAt_ = (nearAt_ + 1) % kNearLists; nearList_[nearAt_].lights = frame_.lights; nearList_[nearAt_].frame = cur_ + 1ull;
+        list->SetPipelineState(pso_[P_LS_WALLS].Get()); list->SetComputeRootUnorderedAccessView(11, lampNear_->GetGPUVirtualAddress() + (UINT64)nearAt_ * kNearBytes);
+        list->Dispatch((std::min)(frame_.c.lightCount, (UINT)kNearLamps), 1, 1);
+        D3D12_RESOURCE_BARRIER b = {}; b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; b.UAV.pResource = lampNear_.Get(); list->ResourceBarrier(1, &b); if (mark) mark(list, "lamp walls"); }
+    frame_.lampNear = LampNear(frame_.lights); list->SetComputeRootUnorderedAccessView(11, frame_.lampNear);
 }
 void Passes::Restore(ID3D12GraphicsCommandList4* list)
 {
@@ -312,6 +349,7 @@ void Passes::Restore(ID3D12GraphicsCommandList4* list)
     const bool cache = (frame_.c.flags & FLAG_CACHE) != 0;
     list->SetComputeRootUnorderedAccessView(9, cache ? frame_.cache : noCache_->GetGPUVirtualAddress());
     list->SetComputeRootConstantBufferView(10, cache ? frame_.cacheCb : cb_->GetGPUVirtualAddress() + cbSlot_ * kCbSize);
+    list->SetComputeRootUnorderedAccessView(11, frame_.lampNear ? frame_.lampNear : LampNear(0));
     D3D12_GPU_DESCRIPTOR_HANDLE mat = heap_->GetGPUDescriptorHandleForHeapStart(); mat.ptr += (UINT64)kFrameSets * kPasses * kSlots * inc_;
     list->SetComputeRootDescriptorTable(7, mat);
 }
@@ -369,12 +407,13 @@ void Passes::Gi(ID3D12GraphicsCommandList4* list)
 {
     UINT c = cur_ & 1, p = c ^ 1;
     if (!giRaw_.r) return;   // Settings::giTextures was off at Init
+    const int trace = settings.lean && Lean(frame_.c) ? P_GI_TRACE_LEAN : P_GI_TRACE;
     // Settings::giFull (with the denoiser off): one ray at every pixel instead of every fourth, handed over as it is; the
     // half-resolution texture next frame's hits read for their further bounces is this frame's trace averaged 2 x 2.
     nrdRan_ &= ~2u;
     if (settings.giFull && !settings.denoise && (giRawFull_.r || MakeTex(giRawFull_, w_, h_, DXGI_FORMAT_R16G16B16A16_FLOAT))) {
         { Tex* srv[kSrvs - 4] = { &geo_[c], &geoHalf_[p], &giPrev_ }; Tex* uav[kUavs] = { &giRawFull_, nullptr, nullptr };
-          Dispatch(list, P_GI_TRACE, "gi trace", rw_, rh_, srv, uav, 1, 0, 0, (frame_.c.flags & FLAG_LIT) ? frame_.lit : nullptr); }
+          Dispatch(list, trace, "gi trace", rw_, rh_, srv, uav, 1, 0, 0, (frame_.c.flags & FLAG_LIT) ? frame_.lit : nullptr); }
         // Settings::giRare: the rare bright samples are taken out (giFull_), averaged over time and the surface at half
         // resolution (giRaw_ and the own denoiser's textures, all free in this mode) and put back smooth (rt_gi.hlsl, RareSplit).
         if (settings.giRare) {
@@ -394,14 +433,28 @@ void Passes::Gi(ID3D12GraphicsCommandList4* list)
         return;
     }
     { Tex* srv[kSrvs - 4] = { &geo_[c], &geoHalf_[p], &giPrev_ }; Tex* uav[kUavs] = { &giRaw_, nullptr, nullptr };
-      Dispatch(list, P_GI_TRACE, "gi trace", rhw_, rhh_, srv, uav, 2, 0, 0, (frame_.c.flags & FLAG_LIT) ? frame_.lit : nullptr); }
+      Dispatch(list, trace, "gi trace", rhw_, rhh_, srv, uav, 2, 0, 0, (frame_.c.flags & FLAG_LIT) ? frame_.lit : nullptr); }
     Tex* out = &giRaw_;
     if (settings.denoise && settings.nrdGi && nrdBegun_) {   // ReLAX at half resolution
         rtnrd::RadianceArgs a; a.diffuse = giRaw_.r.Get(); a.frames = settings.nrdGiFrames; a.fastFrames = settings.nrdGiFastFrames; a.atrous = settings.nrdGiAtrous; a.prepassBlur = settings.nrdGiPrepass; a.label = "gi nrd";
         Use(list, giRaw_, kRead); Use(list, giFilt_[0], kWrite);
         if (nrd->Radiance(list, *this, nrdGiSignal, a, giFilt_[0].r.Get())) { out = &giFilt_[0]; nrdRan_ |= 2; }
     }
-    if (settings.denoise && !(nrdRan_ & 2)) Denoise(list, "gi", 2, giRaw_, giHist_, giMom_, giFilt_, geoHalf_, settings.giHistory, settings.giClamp, settings.giAtrous, settings.giSigma, &out);
+    if (settings.denoise && !(nrdRan_ & 2)) {
+        // Settings::giRareOwn: the rare bright samples go through the accumulation and filter by themselves (rt_gi.hlsl, RareSplit)
+        const bool rare = settings.giRareOwn && RareTextures(); Tex* in = &giRaw_;
+        if (rare) {
+            Tex* srv[kSrvs - 4] = { &geoHalf_[c], nullptr, &giRaw_ }; Tex* uav[kUavs] = { &giSplit_, &rareRaw_, nullptr };
+            Dispatch(list, P_GI_UPSAMPLE, "gi rare split", rhw_, rhh_, srv, uav, 2, 0x2000 | 1, settings.giRareOwnK); in = &giSplit_;
+        }
+        Denoise(list, "gi", 2, *in, giHist_, giMom_, giFilt_, geoHalf_, settings.giHistory, settings.giClamp, settings.giAtrous, settings.giSigma, &out);
+        if (rare) {
+            const bool gap = rareAt_ + 1 != cur_; rareAt_ = cur_; Tex* cut = &rareRaw_;
+            Denoise(list, "gi rare", 2, rareRaw_, rareHist_, rareMom_, rareFilt_, geoHalf_, settings.giRareOwnHistory, 0, settings.giRareAtrous, settings.giSigma, &cut, 32u | (gap ? 1u : 0u));
+            Tex* srv[kSrvs - 4] = { &geoHalf_[c], nullptr, out, cut }; Tex* uav[kUavs] = { &giSplit_, nullptr, nullptr };
+            Dispatch(list, P_GI_UPSAMPLE, "gi rare add", rhw_, rhh_, srv, uav, 2, 0x4000 | 1, 0); out = &giSplit_;
+        }
+    }
     Use(list, *out, D3D12_RESOURCE_STATE_COPY_SOURCE); Use(list, giPrev_, D3D12_RESOURCE_STATE_COPY_DEST);
     { D3D12_TEXTURE_COPY_LOCATION dst = {}, src = {}; dst.pResource = giPrev_.r.Get(); src.pResource = out->r.Get(); D3D12_BOX box = { 0, 0, 0, rhw_, rhh_, 1 };
       list->CopyTextureRegion(&dst, 0, 0, 0, &src, &box); }   // next frame's hits read it (further bounces); only the rendered rectangle

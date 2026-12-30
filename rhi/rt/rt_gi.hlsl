@@ -127,14 +127,20 @@ void OutlierSplit(uint2 hp)
 //     a = (what was cut) / (what is left).
 //   p_b = 0x4000 (half resolution, t_a RareSplit's result): RareDown. The cut parts alone, the mean of 2 x 2 pixels.
 //   p_b = 0x8000 (full resolution, t_a the filtered cut parts, t_b RareSplit's result): the usual upsample, plus t_b.
+// With the passes' own denoiser (Settings::giRareOwn; the trace at half resolution) the same is done to its input: such a
+// sample, blurred by a filter that trusts a pixel's own variance, stays a soft dot as long as the history has few frames,
+// so on everything that has just come into view. There (bit 0 of p_b) RareSplit runs at half resolution (t_geo: that
+// geometry) and writes the cut parts to u_1; both parts go through the accumulation and filter, each by itself; and
+//   p_b = 0x4000 | 1 (half resolution, t_a and t_b the two results): RareSum adds them up before the usual upsample.
 // The 5 x 5 pixels around each of a thread group's 8 x 8 (12 x 12) are read once for the whole group: rgba the geometry
 // (a = 0: no surface, or outside the picture), and the sample's luma.
 #define RARE_SIDE 12u
 groupshared float4 gs_rareGeo[RARE_SIDE * RARE_SIDE];
 groupshared float  gs_rareLuma[RARE_SIDE * RARE_SIDE];
+int2 RareLast() { return (p_b & 1) ? int2((uint2(g_size) + 1) / 2) - 1 : int2(g_size) - 1; }
 void RareRead(uint2 group, uint thread)
 {
-    const int2 corner = int2(group * 8) - 2, last = int2(g_size) - 1;
+    const int2 corner = int2(group * 8) - 2, last = RareLast();
     for (uint k = thread; k < RARE_SIDE * RARE_SIDE; k += 64) {
         const int2 q = corner + int2(k % RARE_SIDE, k / RARE_SIDE); const bool inside = all(q >= 0) && all(q <= last);
         gs_rareGeo[k] = inside ? t_geo.Load(int3(q, 0)) : 0; gs_rareLuma[k] = inside ? Luma(t_a.Load(int3(q, 0)).rgb) : 0;
@@ -142,9 +148,9 @@ void RareRead(uint2 group, uint thread)
 }
 void RareSplit(int2 px, uint2 inGroup)
 {
-    const int2 last = int2(g_size) - 1; if (any(px > last)) return;
+    const int2 last = RareLast(); if (any(px > last)) return;
     float4 c = t_a.Load(int3(px, 0)), g = t_geo.Load(int3(px, 0));
-    if (g.w <= 0) { u_0[px] = float4(c.rgb, 0); return; }
+    if (g.w <= 0) { u_0[px] = float4(c.rgb, 0); if (p_b & 1) u_1[px] = 0; return; }
     float l = Luma(c.rgb), e = 0;
     // [0] the neighbours on the same surface; [1] all of them, for things too thin to have enough of the first
     float2 sum = 0, n = 0, top1 = 0, top2 = 0;
@@ -157,8 +163,10 @@ void RareSplit(int2 px, uint2 inGroup)
     float2 mean = max(sum - top1 - top2, 0) / max(n - 2, 1);
     // With more rays a pixel lamps are found as many times more often: more than two of the neighbours may hold one, and
     // the mean, and with it the limit, rises until none of them counts as rare. So those above the limit are left out as
-    // well, and the mean is taken again, twice.
-    if (g_giSpp > 1 && l > 0) for (uint pass = 0; pass < 2; ++pass) {
+    // well, and the mean is taken again, twice. Only for the passes' own denoiser: it puts the limit so low that much of the light
+    // is cut to it, and the limit is nearly the same for a pixel's neighbours. Ray Reconstruction takes such patches of one
+    // brightness for the surface's own pattern and draws it crawling over dim walls while the player walks (Diamond City, K = 2).
+    if ((p_b & 1) && g_giSpp > 1 && l > 0) for (uint pass = 0; pass < 2; ++pass) {
         const float2 most = max(asfloat(p_c) * mean, 2.5e-4); float2 s = 0, m = 0;
         for (int j = -2; j <= 2; ++j) for (int i = -2; i <= 2; ++i) {
             const uint at = (inGroup.y + 2 + j) * RARE_SIDE + inGroup.x + 2 + i; const float4 gq = gs_rareGeo[at]; if ((!i && !j) || gq.w <= 0) continue;
@@ -170,8 +178,9 @@ void RareSplit(int2 px, uint2 inGroup)
     }
     float lim = max(asfloat(p_c) * (n.x >= 6 ? mean.x : mean.y), 2.5e-4);
     if (n.y >= 6 && l > lim) { e = min(l / lim - 1, 60000.0); c.rgb *= lim / l; }
-    u_0[px] = float4(c.rgb, e);
+    u_0[px] = float4(c.rgb, e); if (p_b & 1) u_1[px] = float4(c.rgb * e, 0);
 }
+void RareSum(uint2 hp) { if (all(int2(hp) <= RareLast())) u_0[hp] = float4(t_a.Load(int3(hp, 0)).rgb + t_b.Load(int3(hp, 0)).rgb, 0); }
 void RareDown(uint2 hp)
 {
     const uint2 last = uint2(g_size) - 1; if (any(hp * 2 > last)) return;
@@ -189,7 +198,7 @@ void upsample(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 in
 {
     if (p_b & 0x100) { OutlierSplit(id.xy); return; }
     if (p_b & 0x2000) { RareRead(group.xy, thread); GroupMemoryBarrierWithGroupSync(); RareSplit(int2(id.xy), inGroup.xy); return; }
-    if (p_b & 0x4000) { RareDown(id.xy); return; }
+    if (p_b & 0x4000) { if (p_b & 1) RareSum(id.xy); else RareDown(id.xy); return; }
     uint2 px = id.xy; if (px.x >= (uint)g_size.x || px.y >= (uint)g_size.y) return;
     float4 g = t_geo.Load(int3(px, 0));
     if (g.w <= 0) { u_0[px] = 0; return; }

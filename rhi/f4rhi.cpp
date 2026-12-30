@@ -137,6 +137,7 @@ static unsigned long long g_geoStateOnly; static unsigned g_geoMaxTex, g_geoMaxR
 
 // F4RHI_BACKGROUND=1 (test runs while somebody uses the machine): see BackgroundHooks near DllMain. The bridge's own keys are off with it.
 static bool g_background, g_backgroundOnTop;
+static std::atomic<unsigned long long> g_testSticks{ 0 };   // "stick" of that list: the pretend controller's four stick axes, 16 bits each (left x, left y, right x, right y)
 static std::atomic<unsigned> g_testPad{ 0 };   // "pad BUTTON" of the F4RHI_CONSOLE list: bit 31: a pretend controller is connected; bits 0..15: its buttons (Bg_XInputGetState)
 static double g_rampLogUntil; static bool g_rampLogStart;   // console entry `ramplog N`
 static SHORT KeyDownState(int vk);
@@ -512,7 +513,8 @@ extern "C" void N11_SetMipBias(float bias);
 //   F4RHI_RR_GIHALF        1: the indirect light stays at half resolution, raw, copied to its four pixels (cheaper; correlated noise)
 //                          2: the same, with rare bright samples cut to their neighbourhood and handed over on the one traced pixel, and its diagonal neighbour (no bright 3 x 3 spots in dark rooms; the mean kept; rt_gi.hlsl OutlierSplit, rr_test.exe -specks)
 //   F4RHI_RR_GIRARE        1 (default): with the indirect light at every pixel, rare bright samples are averaged over time and the surface instead of handed over raw (no flickering white spots in dark rooms; rt_gi.hlsl RareSplit); 0: raw, as before
-//   F4RHI_RR_GIRARE_K      how many times its neighbourhood's mean makes a sample a rare one (default 4); _HISTORY (1..250) and _FILTER (0..7): the frames and filter steps they are averaged over
+//   F4RHI_RR_GIRARE_K      how many times its neighbourhood's mean makes a sample a rare one (default 2; the higher, the more white specks the model draws in sunlit rooms); _HISTORY (1..250) and _FILTER (0..7): the frames and filter steps they are averaged over
+//   F4RHI_GI_RARE          1 (default): the same without Ray Reconstruction, before the passes' own denoiser (Settings::giRareOwn); 0: as before, white dots on what has just come into view
 //   F4RHI_DLSS_RR_RAW      1: the tone-mapped colour goes to the model as it is (for comparison only: it darkens what is not in direct light)
 static f4rr::Rr g_rr;
 #include "upscale/upscale_glue.inl"   // F4RHI_UPSCALER, first part: which one
@@ -1606,6 +1608,7 @@ static void SceneApplyTouches(std::vector<const void*>* which = nullptr)   // wh
     CullKeepApply(now);
 }
 
+static bool g_goboBind = true;   // rt/gobo.inl: the passes' table of textures is new
 static UINT TileFor(const void* key, ID3D11ShaderResourceView* direct, void* gtex)
 {
     auto it = scene.tiles.find(key); if (it != scene.tiles.end()) return it->second + 1;
@@ -3387,7 +3390,9 @@ static void RayViewBuild(const RayViewArgs& a)
     if (SceneCheckOn()) { SceneCheck(n); if (!n) ++g_scCount[3]; }   // hitch-s1b: F4RHI_SCENECHECK   // w3-tlas: [3]
     if (n) {
         D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS in = {}; in.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
-        in.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD; in.NumDescs = n; in.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+        { static bool trace = true; static UINT64 at = 0; if (!at || g_presentIndex - at >= 30) { at = g_presentIndex + !g_presentIndex; trace = !EnvIs("F4RHI_TOPLEVEL", "build"); }   // F4RHI_TOPLEVEL=build: as before (live)
+          in.Flags = trace ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD; }
+        in.NumDescs = n; in.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
         in.InstanceDescs = scene.instanceBuffer->GetGPUVirtualAddress();
         D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
         rt.device->GetRaytracingAccelerationStructurePrebuildInfo(&in, &info);
@@ -3697,11 +3702,62 @@ static void AlgaeMat(char* geo)
     static UINT64 said = 0; if (got.second && (mats.size() == 1 || g_presentIndex > said + 3000)) { said = g_presentIndex; Log("water: %zu algae shapes met (last: %s, height %.1f, now %.1f, cut-out threshold was %u)", mats.size(), film ? "film" : "twigs", got.first->second.own, got.first->second.now, got.first->second.ref); }
 }
 
+// F4RHI_FXLOG=1 (a diagnostic): every effect material (BSEffectShaderProperty) the game draws, once each: the shape, its material file, textures, colour and scale.
+static bool FxText(const char* const* at, char* out, size_t room)   // a BSFixedString
+{
+    __try { const char* e = *at; out[0] = 0; if (!e) return false; size_t i = 0; for (; i + 1 < room && e[0x18 + i]; ++i) out[i] = (char)tolower((unsigned char)e[0x18 + i]); out[i] = 0; return i > 0; } __except (EXCEPTION_EXECUTE_HANDLER) { out[0] = 0; return false; }
+}
+struct FxRead { const char* prop; const char* mat; float colour[4], scale, at[3], radius; const char* tex[5]; unsigned short alpha; unsigned char type; UINT64 flags; };
+static bool FxMat(const char* geo, FxRead* o)
+{
+    __try {
+        o->prop = *(const char* const*)(geo + 0x138); if (!o->prop || *(const char* const*)o->prop != g_effectPropertyVtable) return false;
+        o->mat = *(const char* const*)(o->prop + 0x58); if (!o->mat) return false;
+        memcpy(o->colour, o->mat + 0x48, 16); o->scale = *(const float*)(o->mat + 0x84); for (int i = 0; i < 5; ++i) o->tex[i] = *(const char* const*)(o->mat + 0x58 + 8 * i);
+        memcpy(o->at, geo + 0xa0, 12); o->radius = *(const float*)(geo + 0x12c); const char* al = *(const char* const*)(geo + 0x130); o->alpha = al ? *(const unsigned short*)(al + 0x28) : 0; o->type = *(const unsigned char*)(geo + 0x158); o->flags = *(const UINT64*)(o->prop + 0x30);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+static void FxLog(const char* geo)
+{
+    static std::mutex m; static std::unordered_map<const void*, int> said; FxRead r; if (!FxMat(geo, &r)) return;
+    { std::lock_guard<std::mutex> hold(m); if (said.size() > 600 || !said.emplace(r.mat, 1).second) return; }
+    char name[64] = "?", file[96], tex[5][96]; ReadName(geo, name, sizeof name); FxText(reinterpret_cast<const char* const*>(r.prop + 0x10), file, sizeof file);
+    for (int i = 0; i < 5; ++i) { tex[i][0] = 0; if (r.tex[i]) FxText(reinterpret_cast<const char* const*>(r.tex[i] + 0x10), tex[i], sizeof tex[i]); }
+    Log("fx: '%s' type %u material '%s' textures '%s' '%s' '%s' '%s' '%s' colour %.3f %.3f %.3f %.3f scale %.3f alpha flags 0x%x shader flags 0x%llx; %.0f units from the camera, radius %.0f", name, r.type, file, tex[0], tex[1], tex[2], tex[3], tex[4],
+        r.colour[0], r.colour[1], r.colour[2], r.colour[3], r.scale, r.alpha, r.flags, sqrtf((r.at[0] - g_cameraPos[0]) * (r.at[0] - g_cameraPos[0]) + (r.at[1] - g_cameraPos[1]) * (r.at[1] - g_cameraPos[1]) + (r.at[2] - g_cameraPos[2]) * (r.at[2] - g_cameraPos[2])), r.radius);
+}
+// F4RHI_DUST (0 to 100, live, default 0): how much of the game's floating dust is left, in per cent. The dust is unlit: it keeps its
+// brightness where the traced light leaves a wall darker than the game's own ambient did, and its motes, two to six times
+// as bright as a dim wall in the original, then stand out ten times as bright, as faint spots that drift over it. So their
+// opacity is taken down (at 20 the largest could still be made out on a near-black wall, hence 0). Told by the shape's name and its
+// texture together: sparks, explosions and laser hits use the same textures.
+static std::atomic<float> g_dustKeep{ 0.0f };
+struct DustFade { float own, now; };
+static void SetOpacity(const char* mat, DustFade& d, bool fresh, float keep)
+{
+    __try { float& a = *(float*)(const_cast<char*>(mat) + 0x54); if (fresh || a != d.now) d.own = a; d.now = d.own * keep; if (a != d.now) a = d.now; } __except (EXCEPTION_EXECUTE_HANDLER) {}   // (a changed value is the game's own new one)
+}
+static bool IsParticles(const char* geo) { __try { return *(const unsigned char*)(geo + 0x158) == 1; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; } }
+static void DustMat(const char* geo)
+{
+    static std::atomic<bool> ever{ false }; const float keep = g_dustKeep.load(std::memory_order_relaxed);   // (at 100 with nothing faded yet: nothing to do)
+    if ((keep == 1 && !ever.load(std::memory_order_relaxed)) || !IsParticles(geo)) return;
+    char name[32]; if (!ReadName(geo, name, sizeof name) || (strncmp(name, "BitsAnim", 8) && strncmp(name, "BitsDefucus", 11) && strncmp(name, "PCloudDust", 10))) return;
+    FxRead r; char tex[96]; if (!FxMat(geo, &r) || !r.tex[0] || !FxText(reinterpret_cast<const char* const*>(r.tex[0] + 0x10), tex, sizeof tex)) return;
+    if (!strstr(tex, "\\bitssmall01anim") && !strstr(tex, "\\bitsbokehbitsatlas") && !strstr(tex, "\\wigglingbits")) return;
+    static std::mutex lock; static std::unordered_map<const void*, DustFade> mats; std::lock_guard<std::mutex> hold(lock);
+    ever = true; if (mats.size() > 100000) return;
+    auto got = mats.try_emplace(r.mat, DustFade{}); SetOpacity(r.mat, got.first->second, got.second, keep);
+    if (got.second && mats.size() <= 8) Log("dust: '%s' (%s): opacity %.2f, now %.2f (F4RHI_DUST)", name, tex, got.first->second.own, got.first->second.now);
+}
+
 // Called by the game for every geometry registered for drawing (hook in BSShaderAccumulator::RegisterObject_Standard), on
 // several threads. Does nothing unless the ray view is on.
 __declspec(dllexport) void __cdecl F4RHI_Geometry(void* accumulator, void* geometry, void* mainAccumulator, unsigned int renderMode, int mergeInstanced, unsigned int hintMask)
 {
     if (geometry) AlgaeMat(static_cast<char*>(geometry));
+    { static const bool fxLog = EnvIs("F4RHI_FXLOG", "1"); if (fxLog && geometry && accumulator == mainAccumulator) FxLog(static_cast<const char*>(geometry)); if (geometry) DustMat(static_cast<const char*>(geometry)); }
     if (!scene.on.load(std::memory_order_relaxed) || !geometry) return;
     scenejobs::FeedFirstRegistration();   // hitch: F4RHI_CASTER_THREAD, the frame's first registration starts the feed's scan
     hitch::Scope hsReg(hitch::kRtRegister);   // hitch
@@ -4338,7 +4394,7 @@ __declspec(dllexport) void __stdcall F4RHI_Frame(void* rendererData, void* rende
                     PROCESS_MEMORY_COUNTERS_EX pm = {}; pm.cb = sizeof pm; if (K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pm), sizeof pm)) Log("measure %s: process private bytes %.0f MB, working set %.0f MB", meas.name, pm.PrivateUsage / 1048576.0, pm.WorkingSetSize / 1048576.0);
                 }
             }
-            static double padUntil = 0; if (padUntil && real >= padUntil) { padUntil = 0; g_testPad = 0x80000000u; }
+            static double padUntil = 0, stickUntil = 0; if (padUntil && real >= padUntil) { padUntil = 0; g_testPad = 0x80000000u; } if (stickUntil && real >= stickUntil) { stickUntil = 0; g_testSticks = 0; }
             static double profUntil = 0; if (profUntil && now >= profUntil) { profUntil = 0; prof::ask = 2; }
             static double thingsFrom = 0, thingsCap = 0, thingsSince = 0, thingsWorst = 0; static int thingsFrames = 0, thingsLong = 0; if (thingsCap) { int things = 0; ++thingsFrames; if (dtReal > thingsWorst) thingsWorst = dtReal; if (dtReal > 30) ++thingsLong; if (!roomthings::Ready(&things)) thingsSince = 0; else if (!thingsSince) thingsSince = real; const bool ok = thingsSince && real - thingsSince > 1200; if (ok || real > thingsCap) { Log("console: things: %s %.1f s after the word (%d things); frames meanwhile and 1.2 s after: %d, the longest %.1f ms, %d over 30 ms", ok ? "ready" : "NOT READY, gave up", ((ok ? thingsSince : real) - thingsFrom) / 1000, things, thingsFrames, thingsWorst, thingsLong); thingsCap = 0; } }
             while (state == 4 && (now >= holdUntil || byobjects::LogStopped()) && !settling && !waitLoad && !thingsCap && (!meas.on || meas.goesOn) && !BurstOn() && !g_shotName[0] && !campath::Holding() && !byobjects::LogHolds()) {   // (a shot waits a few frames for its jitter step: the list waits with it)
@@ -4365,6 +4421,10 @@ __declspec(dllexport) void __stdcall F4RHI_Frame(void* rendererData, void* rende
                 else if (!strncmp(c, "pad ", 4)) {   // "pad down": a button of a pretend controller, a tenth of a second long, to go through the game's menus (F4RHI_BACKGROUND=1 only: nothing else asks Bg_XInputGetState)
                     static const struct { const char* name; unsigned bit; } k[] = { { "none", 0 }, { "up", 1 }, { "down", 2 }, { "left", 4 }, { "right", 8 }, { "start", 0x10 }, { "back", 0x20 }, { "lb", 0x100 }, { "rb", 0x200 }, { "a", 0x1000 }, { "b", 0x2000 }, { "x", 0x4000 }, { "y", 0x8000 } };
                     for (const auto& b : k) if (!strcmp(b.name, c + 4)) { g_testPad = 0x80000000u | b.bit; padUntil = real + 100; holdUntil = now + 260; } }
+                else if (!strncmp(c, "stick ", 6)) {   // "stick RIGHT AHEAD SECONDS [LOOKRIGHT LOOKUP]": the pretend controller's sticks held (each -1 to 1): the player really walks, weapon, legs and view bob included; the list goes on at once
+                    float s[5] = {}; sscanf_s(c + 6, "%f %f %f %f %f", &s[0], &s[1], &s[2], &s[3], &s[4]); unsigned long long v = 0; const float axis[4] = { s[0], s[1], s[3], s[4] };
+                    for (int k = 0; k < 4; ++k) v |= (unsigned long long)(unsigned short)(short)((std::max)(-1.f, (std::min)(1.f, axis[k])) * 32767) << (16 * k);
+                    g_testPad = g_testPad.load() | 0x80000000u; g_testSticks = v; stickUntil = real + s[2] * 1000; Log("console: %s", c); }
                 else if (!strcmp(c, "pagetest")) { if (classic::Here()) gamemenu::Test(); else Log("console: pagetest: not on this version of the game"); }
                 else if (!strcmp(c, "pausemenu")) { if (auto* fn = f4addr::Ptr<void(bool)>(f4addr::Get().fnTogglePauseMenu)) fn(false); Log("console: pausemenu: PauseMenu::TogglePauseMenu called"); }
                 else if (!strncmp(c, "things ", 7)) { thingsFrom = real; thingsSince = thingsWorst = 0; thingsFrames = thingsLong = 0; thingsCap = real + (std::max)(1.0, atof(c + 7)) * 1000; }
@@ -4486,6 +4546,8 @@ __declspec(dllexport) void __stdcall F4RHI_Frame(void* rendererData, void* rende
             }
         }
     }
+    { static UINT64 at = 0; if (!at || g_presentIndex - at >= 30) {   // the dust, faded only where the traced light takes the place of the game's ambient
+        at = g_presentIndex + !g_presentIndex; char e[32]; const float v = GetEnvironmentVariableA("F4RHI_DUST", e, sizeof e) ? (float)atof(e) * 0.01f : 0.0f; g_dustKeep = !(RtNextFlags() & 2) ? 1.0f : v >= 0 && v < 1 ? v : 1.0f; } }
     g_viewOn = on; scene.on = (on >= 4 || g_sunShadows || g_localShadows || g_ambientOcclusion || (RtNextFlags() & (2 | 8 | 16))) && !(scene.tried && !scene.ok);   // (not once the scene's pipeline has failed for good, e.g. a card without DXR 1.1: nothing would ever take the meshes F4RHI_Geometry queues)   // F4RHI_GI alone needs the scene too (found in the first in-game run: without this the pass never ran)
     { static bool read = false; if (!read) { read = true; char t[32]; if (GetEnvironmentVariableA("F4RHI_MODES", t, sizeof t)) { scene.modeMask = (UINT)strtoul(t, nullptr, 0); Log("shadow-view render modes let in: mask 0x%x", scene.modeMask); } } }
     {   // F4RHI_ALWAYSACTIVE=1 (unattended test runs): the game's own setting bAlwaysActive:General is held on, so the game
@@ -5810,7 +5872,7 @@ static int RtNextRun(const game::RendererData* rd, const UINT* rtIds, const UINT
         }
         rn.passes.settings.giTextures = !rn.useRestir;   // (the plain indirect pass's own textures: not made when ReSTIR has the indirect light)
         if (RtNextFlags() & (3 | 8)) {   // (reflections alone have their own textures: these passes' are not made)
-        if (!rn.passes.Init(rt.device.Get(), dv.width, dv.height, 16)) { Log("rt passes: Init failed (%s); off", rn.passes.Error()); rn.failed = true; return 0; }
+        g_goboBind = true; if (!rn.passes.Init(rt.device.Get(), dv.width, dv.height, 32)) { Log("rt passes: Init failed (%s); off", rn.passes.Error()); rn.failed = true; return 0; }
         rn.passes.SetMaterialTexture(0, scene.atlas12.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);   // the cut-out atlas; RtInstance.uvRect picks the tile
         if (scene.table12) rn.passes.SetMaterialTexture(1, scene.table12.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);   // the colour table; uvRect is one texel
         startNrd();
@@ -5979,6 +6041,12 @@ static int RtNextRun(const game::RendererData* rd, const UINT* rtIds, const UINT
         const bool litNow = rn.useLit && rn.lit12 && rn.litAt == g_presentIndex && continued && !jumped;   // the copy made at the Present just before this frame
         c.flags = (haveSun && sunAtHits ? rtp::FLAG_SUN : 0) | rtp::FLAG_FEEDBACK | rtp::FLAG_AMB_GAMMA | rtp::FLAG_TEX_GAMMA | (litNow ? rtp::FLAG_LIT : 0) | (rn.backSun ? rtp::FLAG_BACKSUN : 0) | (rn.backSheets ? rtp::FLAG_BACK_SHEETS : 0) | (rn.backBlack ? rtp::FLAG_BACK_BLACK : 0);
         c.flags |= (rn.geoNormal ? rtp::FLAG_GEO_NORMAL : 0) | (rn.rescue ? 0 : rtp::FLAG_NO_RESCUE) | (rn.jitterExact ? rtp::FLAG_JITTER_EXACT : 0);
+        // F4RHI_LEANTRACE (live): 0 path tracing with the full builds of its shaders (rt_common.hlsli RT_LEAN; the same picture, slower)
+        // F4RHI_LAMPWALLS (live): 0 a lamp shines through a wall or ceiling closer to it than its shadow rays' stop; 1 not in the lamps' pass; 2 (default) nor at
+        // the hits of the indirect light (rt_common.hlsli LampWallAt)
+        { static UINT walls = 0; static UINT64 at = 0; if (!at || g_presentIndex - at >= 30) { at = g_presentIndex + !g_presentIndex; char e[16]; const int n = GetEnvironmentVariableA("F4RHI_LAMPWALLS", e, sizeof e) && e[0] ? atoi(e) : 2;
+              walls = (n >= 1 ? (UINT)rtp::FLAG_LAMPWALLS : 0u) | (n >= 2 ? (UINT)rtp::FLAG_LAMPWALLS_GI : 0u); rn.passes.settings.lean = !EnvIs("F4RHI_LEANTRACE", "0"); }
+          c.flags |= walls; }
         if (RtTransmit()) { c.flags |= rtp::FLAG_TRANSMIT | (rn.thinDebug ? rtp::FLAG_TRANSMIT_DEBUG : 0); c.thinLayers = rn.thinLayers; c.thinTint = rn.thinTint; }
         if (RtContact()) {
             static const float len = [] { char e[32]; return GetEnvironmentVariableA("F4RHI_CONTACTSHADOWS_LEN", e, sizeof e) ? (float)atof(e) : 0.0f; }(), reach = [] { char e[32]; return GetEnvironmentVariableA("F4RHI_CONTACTSHADOWS_REACH", e, sizeof e) ? (float)atof(e) : 1000.0f; }();
@@ -5989,7 +6057,8 @@ static int RtNextRun(const game::RendererData* rd, const UINT* rtIds, const UINT
         if (litNow) ++rn.litFrames;
         memcpy(c.ambX, lr.amb[0], 12); memcpy(c.ambY, lr.amb[1], 12); memcpy(c.ambZ, lr.amb[2], 12); memcpy(c.ambT, lr.amb[3], 12); c.ambT[3] = rn.ambScale;
         c.size[0] = (float)RenderW(); c.size[1] = (float)RenderH(); c.invSize[0] = 1.0f / c.size[0]; c.invSize[1] = 1.0f / c.size[1];
-        c.shadowSpp = RaysNow().sun; c.giSpp = RaysNow().gi; c.pathBounces = RaysNow().bounces; c.pathGain = PathGain(); c.lightCount = 0; c.rayBias = 2.0f; c.biasGrow = 0.002f; c.biasMax = rn.biasMax;
+        c.shadowSpp = RaysNow().sun; c.giSpp = RaysNow().gi; c.pathBounces = RaysNow().bounces; c.pathGain = PathGain(); { static float go = 0; static UINT64 at = 0;   // F4RHI_PATH_GO (live, default 3; 0: every path makes its second bounce): rt_path.hlsli
+          if (!at || g_presentIndex - at >= 30) { at = g_presentIndex + !g_presentIndex; char e[16]; go = GetEnvironmentVariableA("F4RHI_PATH_GO", e, sizeof e) && e[0] ? (float)atof(e) : 3.0f; } c.pathGo = go; } c.lightCount = 0; c.rayBias = 2.0f; c.biasGrow = 0.002f; c.biasMax = rn.biasMax;
         c.giRayLength = c.shadowRayLength = 1e6f; c.giClamp = 8.0f; c.offscreenBounce = rn.floorIn >= 0 ? rn.floorIn : lr.interior ? 0.25f : 0.0f;
         c.tableTex = scene.table12 ? 1u : ~0u; c.pad2 = g_bounceGrey; c.litScale = 3.0f; c.lightEven = 0.25f;   // (the game's light targets hold a third of the light: its composite multiplies by 3)
         if ((want & (2 | 16)) && rn.lightMode && rn.lightAt && rn.gridAt) {   // local lights for the hits: read into the upload buffer, then their grid
@@ -6028,11 +6097,12 @@ static int RtNextRun(const game::RendererData* rd, const UINT* rtIds, const UINT
         { static const bool denoiseAsked = !EnvIs("F4RHI_RTDENOISE", "0"), giSplit = EnvIs("F4RHI_RR_GIHALF", "2"), giHalf = EnvIs("F4RHI_RR_GIHALF", "1") || giSplit; static bool was = false; const bool rr = RrActive();
           if (rr != was) { was = rr; rn.passes.ResetHistory(); rn.restir.ResetHistory(); Log("rt passes: %s", rr ? "raw traces for DLSS Ray Reconstruction (own denoiser off)" : "own denoiser"); }
           rn.passes.settings.denoise = denoiseAsked && !rr; rn.restir.settings.denoise = denoiseAsked && !rr; rn.passes.settings.giFull = rr && !giHalf; rn.passes.settings.giHalfSplit = rr && giSplit ? 4u : 0u;
-          { static int rare = -1; static float rareK = 4; static UINT rareN = 0, rareI = 0; static UINT64 rareAt = 0;   // read again every 30 frames, for comparisons in one session
-            if (rare < 0 || g_presentIndex - rareAt >= 30) { rareAt = g_presentIndex; const int before = rare; const float kBefore = rareK; const UINT nBefore = rareN, iBefore = rareI; char e[16]; rare = EnvIs("F4RHI_RR_GIRARE", "0") ? 0 : 1; rareK = GetEnvironmentVariableA("F4RHI_RR_GIRARE_K", e, sizeof e) && atof(e) >= 1 ? (float)atof(e) : 4.0f;
+          { static int rare = -1; static bool rareOwn = true; static float rareK = 0; static UINT rareN = 0, rareI = 0; static UINT64 rareAt = 0;   // read again every 30 frames, for comparisons in one session
+            if (rare < 0 || g_presentIndex - rareAt >= 30) { rareAt = g_presentIndex; const int before = rare; const float kBefore = rareK; const UINT nBefore = rareN, iBefore = rareI; char e[16]; rare = EnvIs("F4RHI_RR_GIRARE", "0") ? 0 : 1; rareOwn = !EnvIs("F4RHI_GI_RARE", "0"); rareK = GetEnvironmentVariableA("F4RHI_RR_GIRARE_K", e, sizeof e) && atof(e) >= 1 ? (float)atof(e) : rtp::Settings().giRareK;
               rareN = GetEnvironmentVariableA("F4RHI_RR_GIRARE_HISTORY", e, sizeof e) && atoi(e) >= 1 && atoi(e) <= 250 ? (UINT)atoi(e) : rtp::Settings().giRareHistory; rareI = GetEnvironmentVariableA("F4RHI_RR_GIRARE_FILTER", e, sizeof e) && atoi(e) >= 0 && atoi(e) <= 7 ? (UINT)atoi(e) : rtp::Settings().giRareAtrous;
               if (rare != before || rareK != kBefore || rareN != nBefore || rareI != iBefore) Log("rt passes: rare bright samples of the indirect light under Ray Reconstruction (F4RHI_RR_GIRARE): %s; rare is above %.1f x the neighbourhood, averaged over up to %u frames and %u filter steps", rare ? "averaged apart" : "handed over raw", rareK, rareN, rareI); }
-            rn.passes.settings.giRare = rn.passes.settings.giFull && rare > 0; rn.passes.settings.giRareK = rareK; rn.passes.settings.giRareHistory = rareN; rn.passes.settings.giRareAtrous = rareI; }
+            rn.passes.settings.giRare = rn.passes.settings.giFull && rare > 0; rn.passes.settings.giRareK = rareK; rn.passes.settings.giRareHistory = rareN; rn.passes.settings.giRareAtrous = rareI;
+            rn.passes.settings.giRareOwn = rareOwn; }
           if (rr) f.c.flags |= rtp::FLAG_WHITE_NOISE; }
         // <<< F4RHI_DLSS_RR
         const bool own = (RtNextFlags() & (3 | 8)) != 0;   // rn.passes exists (with reflections alone it was never made)
@@ -6048,7 +6118,7 @@ static int RtNextRun(const game::RendererData* rd, const UINT* rtIds, const UINT
         if ((want & 2) && !rn.useRestir) rn.passes.Gi(rt.list.Get());
         if ((want & 2) && rn.useRestir) {   // ReSTIR GI in place of Gi(), before End: with NRD on, its denoiser hook hands the reservoirs' light to rn.passes.NrdRadiance
             rtp::RestirView v; v.jitter[0] = f.c.jitter[0]; v.jitter[1] = f.c.jitter[1]; v.clipHasJitter = true;   // rtp::Constants' jitter as it is (integration_w3.md section 3)
-            rn.restir.Render(rt.list.Get(), f, v);
+            f.lampNear = rn.passes.LampNear(f.lights); rn.restir.Render(rt.list.Get(), f, v);
         }
         if (own) rn.passes.End(rt.list.Get());
         if (rn.passes.nrd && !rn.nrd.Ready() && !rn.nrdLost) { rn.nrdLost = true; Log("rt passes: NRD stopped (%s); the passes' own denoiser runs from here", rn.nrd.Error()); }
@@ -6140,13 +6210,13 @@ static int RtNextSunMask(const game::RendererData* rd, const UINT* rtIds, const 
 //                                4 the class of the light that gives each pixel most (green fixture, blue effect, red fill, grey unknown)
 // The fills among them (F4RHI_LIGHTFILL, F4RHI_LIGHTCENSUS, F4RHI_LIGHTCLASS_*): see "Light classes" further up.
 // ---------------------------------------------------------------------------------------------------------------------
-enum { kLsMaxLights = 1000, kLsBoxBase = kLsMaxLights + 24, kLsBufferLights = kLsBoxBase + kLsMaxLights };   // the light buffers: the lights (and up to 24 gone ones' entries), then one record a box light (rtp::LightBoxRecord)
+enum { kLsMaxLights = 1000, kLsBoxBase = kLsMaxLights + 24, kLsGoboBase = kLsBoxBase + kLsMaxLights, kLsBufferLights = kLsGoboBase + 256 };   // the light buffers: the lights (and up to 24 gone ones' entries), then one record a box light (rtp::LightBoxRecord)
 // Why stage 1 declines a light. Every declined light is drawn by the game as it would be without this switch.
 enum { LW_NONE, LW_NO_NILIGHT, LW_NEGATIVE, LW_GOBO, LW_OVER, LW_RANGE, LW_SHAPE, LW_RADIUS, LW_POSITION, LW_ATTEN, LW_SPOT, LW_BOX, LW_FAULT, LW_COUNT };
 struct LightShadows {
     bool read = false, failed = false; int maps = 0; UINT view = 0, candidates = 32, lsFlags = 0, denoise = 2, history = 24, atrous = 3; bool half = true; float lightNear = 16, lightSize = 0, bodySize = 8, range = 8000; bool rays = true; int box = 1;
     UINT64 planAt = 0; int plan = 0;
-    struct Rec { const void* light; UINT technique; unsigned char cls, skip; rtp::Light l, box; }; Rec recs[kLsMaxLights]; UINT count = 0;   // l, box: as read when the light was taken (stage 2 uses them: a light the game no longer draws cannot drop out)
+    struct Rec { const void* light; UINT technique; unsigned char cls, skip; rtp::Light l, box; int gobo; UINT goboWidth; float goboRows[9]; }; Rec recs[kLsMaxLights]; UINT count = 0;   // l, box: as read when the light was taken (stage 2 uses them: a light the game no longer draws cannot drop out)
     long kind[4][2] = {}, declinedShadow[LW_COUNT] = {}, shapeSeen[8] = {}; int fpSource = -1; long fpBy[3] = {};   // kind: taken point / spot / hemisphere / box lights, without and with a shadow in the game; shapeSeen: declined for their shape, by its value (7: any other)
     // the census (docs/port/rt_lights.md 8): asked in one frame, read and logged in the next
     struct CensusRow { LightRaw raw; unsigned char cls, rule; float eye; }; std::vector<CensusRow> censusRows; bool censusSent = false; char censusName[64] = "";
@@ -6159,6 +6229,36 @@ struct LightShadows {
     long frames = 0, taken = 0, declined[LW_COUNT] = {}, shadowTaken = 0, mostCell = 0, estimateFrames = 0, fpFrames = 0; double ms = 0;
 };
 static LightShadows ls;
+#include "rt/gobo.inl"
+static_assert(kLsBufferLights - kLsGoboBase == kGoboLights, "the light buffer holds a record for each light with a projected texture");
+// F4RHI_GOBOLOG=N (a diagnostic, off): the next N lamps with a projected texture the game draws itself are logged with what its shader was given:
+// the constants (register b2: c0.. the pixel's size, 1 place and radius, 11..14 the projection, 20 a cone's exponent), the texture (t7) and its sampler,
+// beside the light's own rotation and place. Read right after the draw, when they are still bound.
+static struct { int left = -1; const void* light = nullptr; UINT technique = 0; } g_goboLog;
+static void GoboLogLight(const char* b)
+{
+    __try { const char* const ni = *(const char* const*)(b + 0xb8); const float* r = (const float*)(ni + 0x70); const float* w = (const float*)(ni + 0xa0);
+            Log("gobo: rot %f %f %f %f | %f %f %f %f | %f %f %f %f | pos-adj %f %f %f scale %f | eye-adj %f %f %f | radius %f fov? %f %f %f %f", r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], w[0] - rn.posAdjustNow[0], w[1] - rn.posAdjustNow[1], w[2] - rn.posAdjustNow[2], w[3], rn.eyeNow[0], rn.eyeNow[1], rn.eyeNow[2],
+                *(const float*)(ni + 0x138), *(const float*)(b + 0xa0), *(const float*)(b + 0xa4), *(const float*)(b + 0xa8), *(const float*)(b + 0xac));
+        } __except (EXCEPTION_EXECUTE_HANDLER) { Log("gobo: the light could not be read"); }}
+static void GoboLog(const void* next, UINT technique)
+{
+    if (g_goboLog.left < 0) { char e[16]; g_goboLog.left = GetEnvironmentVariableA("F4RHI_GOBOLOG", e, sizeof e) ? atoi(e) : 0; }
+    if (g_goboLog.light && g_goboLog.left > 0) {
+        --g_goboLog.left; const char* const b = static_cast<const char*>(g_goboLog.light);
+        ComPtr<ID3D11DeviceContext1> c1; g.context11.As(&c1); ComPtr<ID3D11Buffer> cb; UINT first = 0, count = 0; if (c1) c1->PSGetConstantBuffers1(2, 1, &cb, &first, &count); if (!cb) { first = 0; g.context11->PSGetConstantBuffers(2, 1, &cb); }
+        ComPtr<ID3D11ShaderResourceView> srv; g.context11->PSGetShaderResources(7, 1, &srv); ComPtr<ID3D11SamplerState> smp; g.context11->PSGetSamplers(7, 1, &smp);
+        D3D11_SAMPLER_DESC sd = {}; if (smp) smp->GetDesc(&sd); D3D11_SHADER_RESOURCE_VIEW_DESC vd = {}; D3D11_TEXTURE2D_DESC td = {};
+        if (srv) { srv->GetDesc(&vd); ComPtr<ID3D11Resource> r; srv->GetResource(&r); ComPtr<ID3D11Texture2D> tx; r.As(&tx); if (tx) tx->GetDesc(&td); }
+        std::vector<float> v(21 * 4);
+        if (cb) { D3D11_BUFFER_DESC d; cb->GetDesc(&d); const UINT was = d.ByteWidth; d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.MiscFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ; ComPtr<ID3D11Buffer> st; ComPtr<ID3D11Device> dev; g.context11->GetDevice(&dev);
+            if (SUCCEEDED(dev->CreateBuffer(&d, nullptr, &st))) { g.context11->CopyResource(st.Get(), cb.Get()); D3D11_MAPPED_SUBRESOURCE m; if (SUCCEEDED(g.context11->Map(st.Get(), 0, D3D11_MAP_READ, 0, &m))) { const UINT at = first * 16; if (at < was) memcpy(v.data(), (const char*)m.pData + at, (std::min)((size_t)(was - at), v.size() * 4)); g.context11->Unmap(st.Get(), 0); } } }
+        Log("gobo: light %p technique %x shape %u | b2 first %u count %u | t7 %ux%u array %u misc %x format %d view %d dim %d mips %u | s7 address %d %d filter %x", g_goboLog.light, g_goboLog.technique, *(const UINT*)(b + 0x180), first, count, td.Width, td.Height, td.ArraySize, td.MiscFlags, td.Format, vd.Format, vd.ViewDimension, td.MipLevels, sd.AddressU, sd.AddressV, sd.Filter);
+        GoboLogLight(static_cast<const char*>(g_goboLog.light));
+        for (int k : { 0, 1, 2, 3, 5, 11, 12, 13, 14, 20 }) Log("gobo:   c%d %f %f %f %f", k, v[k * 4], v[k * 4 + 1], v[k * 4 + 2], v[k * 4 + 3]);
+    }
+    g_goboLog.light = next && (technique & 0x1000) ? next : nullptr; g_goboLog.technique = technique;
+}
 // A BSLight as the pass's light. The shapes (BSLight +0x180, set by TESObjectLIGH::GenDynamic through BSLight::SetShape
 // 0x14285cd80): 2 sphere (a point light), 3 hemisphere, 6 cone (a spot), 5 box - a point light for a reference that is
 // linked to a box primitive: the game draws it with the point light's shader through a box-shaped stencil volume, and
@@ -6423,30 +6523,35 @@ __declspec(dllexport) int __cdecl F4RHI_LightShadows(int stage, void* light, uns
         return ls.plan;
     }
     if (ls.planAt != g_presentIndex + 1 || !ls.plan) return 0;
+    if (stage == 1 || stage == 2) GoboLog(stage == 1 ? light : nullptr, technique);
     if (stage == 1) {
         if (!light) return 0;
         for (UINT i = 0; i < ls.count; ++i) if (ls.recs[i].light == light) return 1;   // (asked twice: once is enough)
         int why = 0; rtp::Light l = {}, box = {}; UINT shape = ~0u; const int shadowed = (technique & 0x80000000u) ? 1 : 0;
         const bool own = pip.light && light == pip.light;               // the player's own light with the switch on: taken although it has a projected texture (the pattern is lost; a headlamp's only with F4RHI_PIPBOYSHADOW_HEADLAMP=1)
-        if ((technique & 0x1000) && !(own && (pip.headlamp || !(technique & 0x400)))) why = LW_GOBO;   // a projected texture: the game's own draw
+        int gobo = -1; UINT goboWidth = 0; float goboRows[9] = {}; static UINT goboSum = 0; if (!ls.count) goboSum = 0;
+        const bool projected = (technique & 0x1000) && !(own && (pip.headlamp || !(technique & 0x400)));
+        if (projected && GoboOn() && goboSum < kGoboLights) { void* gtex = nullptr; if (GoboRead(light, &gtex, goboRows)) gobo = GoboFor(gtex, &goboWidth); }   // rt/gobo.inl
+        if (projected && gobo < 0) why = LW_GOBO;   // its picture cannot be had: the game's own draw
         else if (ls.count >= kLsMaxLights) why = LW_OVER;
         else if (LightShadowsRead(light, technique, rn.posAdjustNow, ls.box, &l, &box, &why, &shape)) {
             float d2 = 0; for (int k = 0; k < 3; ++k) { const float d = l.pos[k] - rn.eyeNow[k]; d2 += d * d; }
             if (d2 >= (ls.range + l.radius) * (ls.range + l.radius) * 0.98f) why = LW_RANGE;   // beyond the grid: BuildLightGrid would leave it out
         }
         if (why) { ++ls.declined[why]; ls.declinedShadow[why] += shadowed; if (why == LW_SHAPE) ++ls.shapeSeen[shape < 7 ? shape : 7]; return 0; }
-        LightShadows::Rec& rec = ls.recs[ls.count]; rec.light = light; rec.technique = technique; rec.l = l; rec.box = box;
-        rec.cls = LightClassOf(light, shadowed != 0, nullptr, nullptr, nullptr, &rec.skip); if (own) { pip.rec = (int)ls.count; rec.skip = 0; }   // (a fill F4RHI_LIGHTFILL=3 removes is taken too: the game must not draw it)
+        LightShadows::Rec& rec = ls.recs[ls.count]; rec.light = light; rec.technique = technique; rec.l = l; rec.box = box; rec.gobo = gobo; rec.goboWidth = goboWidth; memcpy(rec.goboRows, goboRows, sizeof goboRows); if (gobo >= 0) ++goboSum;
+        rec.cls = LightClassOf(light, shadowed != 0, nullptr, nullptr, nullptr, &rec.skip); if (own) { pip.rec = (int)ls.count; rec.skip = 0; } else if (gobo >= 0 && rec.skip < gb.skip) rec.skip = gb.skip;   // (its picture is its fixture's shadow already: gobo.inl)   (a fill F4RHI_LIGHTFILL=3 removes is taken too: the game must not draw it)
         ++ls.kind[(l.flags & rtp::LIGHT_BOX) ? 3 : (l.flags & rtp::LIGHT_SPOT) ? 1 : (l.flags & rtp::LIGHT_HEMI) ? 2 : 0][shadowed];
         ++ls.count; ++ls.taken; ls.shadowTaken += shadowed;
         return 1;
     }
     if (stage != 2) return 0;
     const double t0 = NowMs(); HRESULT hr = S_OK;
-    static rtp::Light lights[kLsMaxLights + 24], boxes[kLsMaxLights]; static unsigned char cls[kLsMaxLights + 24]; static UINT tech[kLsMaxLights + 24]; UINT n = 0, nBox = 0; std::vector<const void*> keys;
+    static rtp::Light lights[kLsMaxLights + 24], boxes[kLsMaxLights], gobos[kGoboLights]; UINT nGobo = 0; static unsigned char cls[kLsMaxLights + 24]; static UINT tech[kLsMaxLights + 24]; UINT n = 0, nBox = 0; std::vector<const void*> keys;
     if (ls.censusSent) LightCensusLog();
     // (the lights as stage 1 read them. A box light's record keeps its place in `boxes` whatever a fill mode does to the list below.)
     for (UINT i = 0; i < ls.count; ++i) { const LightShadows::Rec& r = ls.recs[i]; lights[n] = r.l; lights[n].flags |= (UINT)(r.skip & 63) << rtp::LIGHT_SKIP_SHIFT; if (r.skip) ++ls.skipSum; if (r.l.flags & rtp::LIGHT_BOX) { lights[n].exponent = (float)(kLsBoxBase + nBox); boxes[nBox++] = r.box; }
+        if (r.gobo >= 0 && nGobo < kGoboLights) { gobos[nGobo] = rtp::LightGoboRecord(lights[n], r.goboRows, (UINT)r.gobo, r.goboWidth); lights[n].exponent = (float)(kLsGoboBase + nGobo++); lights[n].flags |= rtp::LIGHT_GOBO; }
         if ((int)i == pip.rec) PipboyApply(lights[n], rn.kept.c, rn.eyeNow, rn.posAdjustNow);   // F4RHI_PIPBOYSHADOW: its place in first person, the flashlight's cone
         keys.push_back(r.light); cls[n] = r.cls; tech[n] = r.technique; ++n; }
     if (EmissiveLightsOn()) EmissiveNote(em.gameLamp, lights, cls, n, rn.posAdjustNow);   // (before a fill mode acts: the lights as the game has them)
@@ -6455,7 +6560,7 @@ __declspec(dllexport) int __cdecl F4RHI_LightShadows(int stage, void* light, uns
             ls.censusRows.resize(n);
             for (UINT i = 0; i < n; ++i) { LightShadows::CensusRow& r = ls.censusRows[i]; int rule = 0; r.cls = cls[i] = LightClassOf(keys[i], (tech[i] & 0x80000000u) != 0, &r.raw, &rule); r.rule = (unsigned char)rule;
                 float d2 = 0; for (int k = 0; k < 3; ++k) { const float d = lights[i].pos[k] - rn.eyeNow[k]; d2 += d * d; } r.eye = sqrtf(d2); }
-            memcpy(ls.censusAt, lights, (size_t)n * sizeof(rtp::Light)); if (nBox) memcpy(ls.censusAt + kLsBoxBase, boxes, (size_t)nBox * sizeof(rtp::Light));
+            memcpy(ls.censusAt, lights, (size_t)n * sizeof(rtp::Light)); if (nBox) memcpy(ls.censusAt + kLsBoxBase, boxes, (size_t)nBox * sizeof(rtp::Light)); if (nGobo) memcpy(ls.censusAt + kLsGoboBase, gobos, (size_t)nGobo * sizeof(rtp::Light));
         }
         for (UINT i = 0; i < n; ++i) ++ls.classSum[cls[i] & 3];
         // (in the frame of a census removed fills stay in the list with no colour - the same picture - so that the pass runs whatever is left)
@@ -6473,13 +6578,13 @@ __declspec(dllexport) int __cdecl F4RHI_LightShadows(int stage, void* light, uns
     for (UINT i = n; i < span; ++i) lights[i] = {};
     for (UINT i = 0; i < span; ++i) {   // where last frame's light i is in this frame's list (the reservoirs hold last frame's indices)
         UINT now = 0; if (i < ls.prevKeys.size()) for (UINT k = 0; k < n; ++k) if (keys[k] == ls.prevKeys[i]) { now = k + 1; break; }
-        lights[i].flags = (lights[i].flags & 0xffff) | (now << 16);
+        lights[i].flags = (lights[i].flags & (0xffff | rtp::LIGHT_GOBO)) | (now << 16);
     }
     ls.prevKeys = keys; ls.prevCount = n > kLsMaxLights ? kLsMaxLights : n;
     if (!n) return 0;
     rtp::Frame f = rn.kept; rtp::Constants& c = f.c;
     LightSetsTake(ls.lightSets, (UINT64)kLsBufferLights * sizeof(rtp::Light), (UINT64)kRtGridUints * 4, ls.lightBuf, ls.lightAt, ls.gridBuf, ls.gridAt);   // hitch-s1d: a set no list in flight reads
-    memcpy(ls.lightAt, lights, (size_t)span * sizeof(rtp::Light)); if (nBox) memcpy(ls.lightAt + kLsBoxBase, boxes, (size_t)nBox * sizeof(rtp::Light));
+    memcpy(ls.lightAt, lights, (size_t)span * sizeof(rtp::Light)); if (nBox) memcpy(ls.lightAt + kLsBoxBase, boxes, (size_t)nBox * sizeof(rtp::Light)); if (nGobo) memcpy(ls.lightAt + kLsGoboBase, gobos, (size_t)nGobo * sizeof(rtp::Light));
     if (BurstOn()) BurstLights(keys.data(), lights, cls, n, rn.posAdjustNow);   // the "burst" word (a diagnostic)
     rtp::BuildLightGrid(lights, n, rn.eyeNow, ls.range, ls.gridC, ls.grid, ls.candidates);
     if (ls.grid.size() > kRtGridUints) { ls.grid.clear(); ls.gridC.gridDim[0] = ls.gridC.gridDim[1] = ls.gridC.gridDim[2] = 0; }
@@ -6504,6 +6609,7 @@ __declspec(dllexport) int __cdecl F4RHI_LightShadows(int stage, void* light, uns
     { UINT cw = (UINT)c.size[0], ch = (UINT)c.size[1]; if (cw < 1 || cw > ls.width) cw = ls.width; if (ch < 1 || ch > ls.height) ch = ls.height; const D3D11_BOX box = { 0, 0, 0, cw, ch, 1 };
       c.size[0] = (float)cw; c.size[1] = (float)ch; c.invSize[0] = 1.0f / cw; c.invSize[1] = 1.0f / ch;   // (never more than the copies hold)
       g.context11->CopySubresourceRegion(ls.in11[0].Get(), 0, 0, 0, 0, rd->renderTargets[alb].texture, 0, &box); g.context11->CopySubresourceRegion(ls.in11[1].Get(), 0, 0, 0, 0, rd->renderTargets[mat].texture, 0, &box); }
+    if (nGobo) GoboService();   // the pictures seen for the first time
     const UINT64 copied = ++g.fenceValue; Signal11(copied); g.context11->Flush();
     subq::Wait(g.queue.Get(), g.fence12.Get(), copied);
     subq::BeforeReset(g.list.Get()); g.list->Reset(List12Allocator(), nullptr);   // (no wait for our previous list: RayViewBuild, which RtNextRun ran above, waited for last frame's; F4RHI_LISTWAIT=1 waits here as before)
@@ -7996,8 +8102,9 @@ static BOOL WINAPI Bg_RegisterRawInputDevices(PCRAWINPUTDEVICE, UINT, UINT) { re
 static DWORD WINAPI Bg_XInputGetState(DWORD user, void* state)
 {
     const unsigned pad = g_testPad.load(); if (user != 0 || !state || !(pad >> 31)) return ERROR_DEVICE_NOT_CONNECTED;
-    static std::atomic<unsigned> last{ 0 }, packet{ 0 }; if (last.exchange(pad) != pad) ++packet;
+    const unsigned long long sticks = g_testSticks.load(); static std::atomic<unsigned long long> last{ 0 }; static std::atomic<unsigned> packet{ 0 }; const unsigned long long all = sticks ^ ((unsigned long long)pad << 17); if (last.exchange(all) != all) ++packet;
     struct { DWORD packet; WORD buttons; BYTE triggers[2]; SHORT sticks[4]; } s = { packet.load(), (WORD)(pad & 0xffff), {}, {} };   // XINPUT_STATE
+    memcpy(s.sticks, &sticks, sizeof s.sticks);
     memcpy(state, &s, sizeof s); return ERROR_SUCCESS;
 }
 static DWORD WINAPI Bg_XInputGetCapabilities(DWORD user, DWORD flags, void* caps)   // (the game asks this before it takes a controller; none is connected until the first "pad")

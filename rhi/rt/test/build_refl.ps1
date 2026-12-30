@@ -19,7 +19,7 @@ if (-not $dxc) { throw 'dxc.exe not found in the Windows SDK' }
 
 # file, entry point, name of the array and of the header (the first four are the ones rhi\build.ps1 builds for f4rhi.dll)
 $shaders = @(
-    @('rt_reflect.hlsl', 'trace', 'kRtReflTraceCs', 'rt_refl_trace_cs.h'),
+    @('rt_reflect.hlsl', 'trace', 'kRtReflTraceCs', 'rt_refl_trace_cs.h'), @('rt_reflect.hlsl', 'trace', 'kRtReflTraceLeanCs', 'rt_refl_trace_lean_cs.h'),
     @('rt_reflect.hlsl', 'temporal', 'kRtReflTemporalCs', 'rt_refl_temporal_cs.h'),
     @('rt_reflect.hlsl', 'atrous', 'kRtReflAtrousCs', 'rt_refl_atrous_cs.h'),
     @('rt_reflect.hlsl', 'resolve', 'kRtReflResolveCs', 'rt_refl_resolve_cs.h'),
@@ -34,10 +34,10 @@ foreach ($s in $shaders) {
     if ($LASTEXITCODE) { throw "dxc failed on $($s[0]) $($s[1]) ($LASTEXITCODE)" }
 }
 # rt_passes.cpp (the blue noise and the light grid come from it) needs the other passes' headers too
-foreach ($s in @(@('rt_prep.hlsl', 'main', 'kRtPrepCs', 'rt_prep_cs.h'), @('rt_shadow.hlsl', 'main', 'kRtShadowCs', 'rt_shadow_cs.h'), @('rt_gi.hlsl', 'trace', 'kRtGiTraceCs', 'rt_gi_trace_cs.h'),
+foreach ($s in @(@('rt_prep.hlsl', 'main', 'kRtPrepCs', 'rt_prep_cs.h'), @('rt_shadow.hlsl', 'main', 'kRtShadowCs', 'rt_shadow_cs.h'), @('rt_gi.hlsl', 'trace', 'kRtGiTraceCs', 'rt_gi_trace_cs.h'), @('rt_gi.hlsl', 'trace', 'kRtGiTraceLeanCs', 'rt_gi_trace_lean_cs.h'),
                      @('rt_gi.hlsl', 'upsample', 'kRtGiUpsampleCs', 'rt_gi_upsample_cs.h'), @('rt_denoise.hlsl', 'temporal', 'kRtTemporalCs', 'rt_temporal_cs.h'), @('rt_denoise.hlsl', 'atrous', 'kRtAtrousCs', 'rt_atrous_cs.h'),
                      @('rt_gi.hlsl', 'downsample', 'kRtGiDownsampleCs', 'rt_gi_downsample_cs.h'), @('rt_lights.hlsl', 'trace', 'kRtLightsTraceCs', 'rt_lights_trace_cs.h'), @('rt_lights.hlsl', 'accumulate', 'kRtLightsAccumulateCs', 'rt_lights_accumulate_cs.h'),
-                     @('rt_lights.hlsl', 'resolve', 'kRtLightsResolveCs', 'rt_lights_resolve_cs.h'), @('rt_lights.hlsl', 'down', 'kRtLightsDownCs', 'rt_lights_down_cs.h'), @('rt_lights.hlsl', 'census', 'kRtLightsCensusCs', 'rt_lights_census_cs.h'))) {
+                     @('rt_lights.hlsl', 'resolve', 'kRtLightsResolveCs', 'rt_lights_resolve_cs.h'), @('rt_lights.hlsl', 'down', 'kRtLightsDownCs', 'rt_lights_down_cs.h'), @('rt_lights.hlsl', 'census', 'kRtLightsCensusCs', 'rt_lights_census_cs.h'), @('rt_lights.hlsl', 'walls', 'kRtLightsWallsCs', 'rt_lights_walls_cs.h'))) {
     if (Test-Path (Join-Path $out $s[3])) { continue }
     $one = @(OneQuery $s[3])
     & $dxc.FullName -nologo -T cs_6_5 -E $s[1] -O3 @one -Vn $s[2] -Fh (Join-Path $out $s[3]) (Join-Path $rt $s[0]) | Out-Null

@@ -123,9 +123,24 @@ uint PlayerFp()      { return uint(g_pad1) & 3u; }
 bool PlayerHalf()    { return g_pad2 >= 1.0 && ((uint(g_pad1) >> 2) & 1u) != 0u; }
 bool PlayerBodyStops(){ return (uint(g_pad1) & 8u) != 0u; }
 uint PlayerFpRecord(){ return uint(g_pad1) >> 4; }
+// The picture a lamp throws (RT_LIGHT_GOBO), as the game's light shader looks it up (DFLight, technique bit 0x1000; its projection, seen in the running game, is
+// the light's own rotation). g: the light's record (rtp::LightGoboRecord). d: from the lamp to the surface. px: how much of the surface a pixel covers.
+// A cone: a plain projection. Any other light: the half ahead in the picture's upper half and the half behind in its lower one, each a paraboloid. The game's
+// matrix takes the depth from 0.1 to 1 (in units, whatever the light's radius), and its shader leaves the other two axes as they are: kept, or the pattern would shift.
+float3 Gobo(RtLight g, bool cone, float3 d, float px)
+{
+    float3 h = float3(dot(d, g.color), -dot(d, g.pos), dot(d, g.axis)); float2 uv;
+    if (cone) { if (h.z <= 0) return 0; uv = h.xy * (g.cosOuter / h.z) * 0.5 + 0.5; }
+    else {
+        h.z = (h.z - 0.1) / 0.9; const bool behind = h.z < -1; float3 n = normalize(h); n.z += behind ? -1.0 : 1.0; n = normalize(n);
+        uv = n.xy / n.z * 0.5 + 0.5; uv.y = behind ? 0.5 + 0.5 * (1 - uv.y) : 0.5 * uv.y;
+    }
+    return g_matTex[NonUniformResourceIndex(uint(g.radius))].SampleLevel(g_clampSampler, uv, log2(max(g.atten.x * px / max(length(d), 1e-3), 1))).rgb;
+}
 bool Lamp(RtLight l, Surface sf, out float3 d3, out float3 s3, out float3 L, out float dist, out float NL)
 {
     d3 = 0; s3 = 0; NL = 0;
+    const bool gobo = (l.flags & RT_LIGHT_GOBO) != 0; const uint picture = gobo ? uint(l.exponent) : 0; if (gobo) l.exponent = g_lights[picture].exponent;
     float3 to = l.pos - sf.pos; float d2 = dot(to, to); dist = sqrt(d2); L = to * rsqrt(max(d2, 1e-12));
     if (dist >= l.radius) return false;                       // the game draws the light's volume: nothing outside it
     float x = saturate(dist / l.radius);
@@ -143,6 +158,7 @@ bool Lamp(RtLight l, Surface sf, out float3 d3, out float3 s3, out float3 L, out
         att *= min(pow(cone, l.exponent), 1.0);
     }
     if (!(att > 0.001)) return false;
+    if (gobo) { l.color *= Gobo(g_lights[picture], (l.flags & RT_LIGHT_SPOT) != 0, -to, 1.2 * g_invSize.y * length(sf.pos - g_cameraPos)); if (!any(l.color > 0)) return false; }
     if (l.flags & RT_LIGHT_FLAT) { d3 = l.color * att; NL = 1; return true; }
     NL = dot(sf.N, L); float nl = saturate(NL);
     if (NL <= 0 && !sf.hair) return false;                    // (every term of the game's shader is zero there)
@@ -255,7 +271,7 @@ float BodyLets(float3 from, float3 lamp, float3 L, float dist, float2 u)
 }
 // What of lamp l's light reaches the surface: one ray toward it (a point of its source when it has a size). salt: which
 // random numbers. own: it is the player's own light (its own source radius, and nothing of the player in the way).
-float3 LampVis(uint2 px, RtLight l, bool own, bool firstPerson, Surface sf, float3 pL, float pDist, float pNL, uint salt)
+float3 LampVis(uint2 px, RtLight l, uint light, bool own, bool firstPerson, Surface sf, float3 pL, float pDist, float pNL, uint salt)
 {
     float3 vis;
     float3 target = l.pos;
@@ -276,6 +292,10 @@ float3 LampVis(uint2 px, RtLight l, bool own, bool firstPerson, Surface sf, floa
         if (any(vis > 0)) vis *= BodyLets(from, l.pos, pL, pDist, float2(Hash(px, g_frame, salt + 2), Hash(px, g_frame, salt + 3)));
     } else vis = Visibility(from, dir, 0, max(len - LampStop(l, len), 0));
     if (contact) vis = 0;
+    if ((g_flags & RT_FLAG_LAMPWALLS) && !own && any(vis > 0)) {
+        const float2 wall = LampWallAt(light, from, l.pos, dir, max(len - LampStop(l, len), 0), len - 1);
+        if (wall.y > wall.x && !any(Visibility(from, dir, wall.x, wall.y) > 0)) { vis = 0; if (g_lsFlags & RT_LS_SIGNAL) u_1[px] = float4(0, 0, 0, RtNrdPenumbraLocal(max(wall.x, 1), len, 2 * size)); }
+    }
     g_rtBody = keepBody;
     return vis;
 }
@@ -333,7 +353,8 @@ void trace(uint3 id : SV_DispatchThreadID)
             float3 from = sf.pos + sf.N * Bias(length(sf.pos - g_cameraPos)), dir = g_lights[nearest].pos - from; float len = length(dir); dir /= max(len, 1e-3);
             if (dot(dir, sf.N) < 0) from -= 2 * sf.N * Bias(length(sf.pos - g_cameraPos));
             uint keep = g_rtBody; if (PlayerLamp(nearest)) g_rtBody = 0;
-            const float3 v = Visibility(from, dir, 0, max(len - LampStop(g_lights[nearest], len), 0)); g_rtBody = keep;
+            float3 v = Visibility(from, dir, 0, max(len - LampStop(g_lights[nearest], len), 0)); g_rtBody = keep;
+            if ((g_flags & RT_FLAG_LAMPWALLS) && any(v > 0)) { const float2 wall = LampWallAt(nearest, from, g_lights[nearest].pos, dir, max(len - LampStop(g_lights[nearest], len), 0), len - 1); if (wall.y > wall.x && !any(Visibility(from, dir, wall.x, wall.y) > 0)) v = 0; }
             share = float4(v, Luma(v));
         } else if (rays && !(p_d & 1) && (g_lsFlags & RT_LS_CENTRE)) {
             int2 q = int2(floor(((px + 0.5) * g_invSize + GMotion(px)) * g_size));
@@ -373,7 +394,7 @@ void trace(uint3 id : SV_DispatchThreadID)
             float4 res = t_c.Load(int3(at, 0));
             if (res.x < 0.5 || res.z < 0.5 || !(res.y > 0)) continue;
             uint was = uint(res.x + 0.5) - 1; if (was >= 4096) continue;
-            uint now = g_lights[was].flags >> 16; if (!now || now > g_lightCount) continue;   // the light is gone
+            uint now = (g_lights[was].flags >> 16) & 0x7fffu; if (!now || now > g_lightCount) continue;   // the light is gone
             now -= 1;
             float3 d3, s3, L; float dist, NL;
             if (!LampAt(now, firstPerson, sf, d3, s3, L, dist, NL)) continue;                  // it does not reach this pixel
@@ -408,7 +429,7 @@ void trace(uint3 id : SV_DispatchThreadID)
         }
     }
     if (held) vis = 1;
-    else if (rays && !(l.flags & RT_LIGHT_NOSHADOW)) vis = LampVis(px, l, own, firstPerson, sf, pL, pDist, pNL, 7);
+    else if (rays && !(l.flags & RT_LIGHT_NOSHADOW)) vis = LampVis(px, l, pick, own, firstPerson, sf, pL, pDist, pNL, 7);
     else if (g_lsFlags & RT_LS_SIGNAL) u_1[px] = float4(1, 1, 1, kRtNoOccluder);
     if (!(g_lsFlags & RT_LS_SIGNAL)) u_1[px] = float4(float(pick) + 1, min(W, 60000.0), M, 0);
 
@@ -448,7 +469,7 @@ void trace(uint3 id : SV_DispatchThreadID)
             float3 d3, s3, L; float dist, NL;
             if (at[m] == ~0u || !LampAt(at[m], firstPerson, sf, d3, s3, L, dist, NL)) { sumD += xD; sumS += xS; continue; }   // (rounding at the end of the sum)
             RtLight lm = g_lights[at[m]]; const bool ownM = PlayerLamp(at[m]); if (ownM && firstPerson && PlayerFp() == 2u) lm = g_lights[PlayerFpRecord()];
-            const float3 v = (lm.flags & RT_LIGHT_NOSHADOW) ? 1 : LampVis(px, lm, ownM, firstPerson, sf, L, dist, NL, 16 + 4 * m);
+            const float3 v = (lm.flags & RT_LIGHT_NOSHADOW) ? 1 : LampVis(px, lm, at[m], ownM, firstPerson, sf, L, dist, NL, 16 + 4 * m);
             const float Wm = wSum / LampWeight(sf, d3, s3);
             const float3 cd = float3(Ud.r > 1e-7 ? d3.r / Ud.r * Wm : 1, Ud.g > 1e-7 ? d3.g / Ud.g * Wm : 1, Ud.b > 1e-7 ? d3.b / Ud.b * Wm : 1);
             sumD += clamp(v * cd, -4, 4); sumS += clamp(Luma(v) * (lumUs > 1e-7 ? Luma(s3) / lumUs * Wm : 1), -4, 4);
@@ -469,7 +490,7 @@ void accumulate(uint3 id : SV_DispatchThreadID)
     float4 d = t_a.Load(int3(px, 0)); float3 s = t_b.Load(int3(px, 0)).rgb; float len = 0;
     float4 geo = t_geo.Load(int3(px, 0));
     if (d.a > 0.5 && geo.w > 0 && !(p_d & 1)) {
-        float3 pos = g_cameraPos + ViewDir(px + 0.5) * geo.w; float expect = length(pos - g_prevCameraPos);
+        float3 pos = g_cameraPos + ViewDir(px + 0.5) * geo.w; float expect = GDepth(px) <= g_depthMin ? geo.w : length(pos - g_prevCameraPos);   // (first person goes with the camera: rt_denoise.hlsl)
         int2 q = int2(floor(((px + 0.5) * g_invSize + GMotion(px)) * g_size));
         if (all(q >= 0) && all(q < int2(g_size))) {
             float4 gp = t_geoPrev.Load(int3(q, 0)); float4 pd = t_c.Load(int3(q, 0)), ps = t_d.Load(int3(q, 0));
@@ -590,4 +611,48 @@ void census(uint3 id : SV_DispatchThreadID)
     float z = 1.0 - 2.0 * (id.y + 0.5) / p_b, rad = sqrt(max(1.0 - z * z, 0.0)), phi = id.y * 2.39996323;
     RtHit h; g_rtBody = 0; float reach = Closest(l.pos, float3(rad * cos(phi), rad * sin(phi), z), 0, max(l.radius, 1.0), h) ? h.t : 65504.0;
     u_0[id.xy] = float4(sum, lit, reach, 0);
+}
+// The walls close to each lamp (g_lampNear, rt_common.hlsli LampWallAt): one group a lamp, one ray a thread from the lamp outward, as
+// far as its shadow rays may stop short of it. What stops the light there must be a wall by its shape, whatever mesh it is part of:
+// the surface goes on, in its own plane, for kLampWall units on both of its axes (a wall's corner does, on one side each; the tray of a
+// strip light does on one axis only, a shade on neither). It is looked for half way too and close to the plane: with one look up to
+// 6 units off, something small near a lamp passed for a wall because other things stood where a wall would go on, and put the lamp's
+// light out on two walls of a room (Diamond City Security). A ray goes on through what is none. And the lamp must be in front of it:
+// one sunk into a ceiling lights the room through the ceiling's front, as the game means it to.
+static const float kLampWall = 48;
+bool SurfaceGoesOn(float3 at, float3 n, float3 along)
+{
+    [loop] for (uint k = 1; k < 3; ++k) if (any(Visibility(at + along * (kLampWall * 0.5 * k) + n * 2, -n, 0, 4) > 0)) return false;
+    return true;
+}
+#define WALL_RAYS 128
+groupshared float4 gs_wall[WALL_RAYS];
+[numthreads(WALL_RAYS, 1, 1)]
+void walls(uint3 group : SV_GroupID, uint ray : SV_GroupIndex)
+{
+    const uint at = group.x * LAMP_NEAR; float4 wall = float4(0, 0, 0, -1);
+    if (group.x < g_lightCount && !(g_lights[group.x].flags & RT_LIGHT_NOSHADOW)) {
+        const RtLight l = g_lights[group.x]; const float z = 1.0 - 2.0 * (ray + 0.5) / WALL_RAYS, rad = sqrt(max(1.0 - z * z, 0.0)), phi = ray * 2.39996323; const float3 dir = float3(rad * cos(phi), rad * sin(phi), z);
+        const float reach = max(max(16.0, g_lsLightNear), float((l.flags >> 10) & 63u) * 4.0 + (SoftFill(l) ? g_lsFillSize : 0.0)) + 1.0; float t0 = 0; g_rtBody = 0;
+        for (uint k = 0; k < 4 && t0 < reach; ++k) {
+            RtHit h; if (!Closest(l.pos, dir, t0, reach, h)) break;
+            const float3 p = l.pos + dir * h.t; float3 a, b; Basis(h.normal, a, b); t0 = h.t + 0.05;
+            if (h.back && !(g_instances[h.inst].flags & RT_INST_TWOSIDED)) continue;
+            if ((SurfaceGoesOn(p, h.normal, a) || SurfaceGoesOn(p, h.normal, -a)) && (SurfaceGoesOn(p, h.normal, b) || SurfaceGoesOn(p, h.normal, -b))) { wall = float4(h.normal, max(dot(l.pos - p, h.normal), 0)); break; }
+        }
+    }
+    gs_wall[ray] = wall;
+    GroupMemoryBarrierWithGroupSync();
+    if (ray) return;
+    float4 kept[16]; uint rays[16]; uint n = 0, walls = 0;
+    for (uint i = 0; i < WALL_RAYS; ++i) {
+        const float4 w = gs_wall[i]; if (w.w < 0) continue;
+        uint j = 0; while (j < n && !(dot(kept[j].xyz, w.xyz) > 0.9995 && abs(kept[j].w - w.w) < 0.5)) ++j;
+        if (j < n) ++rays[j]; else if (n < 16) { kept[n] = w; rays[n++] = 1; }
+    }
+    for (uint m = 0; m < n && walls < LAMP_NEAR_WALLS; ++m) {
+        if (rays[m] < 3) continue;   // (a wall that matters is met by more than a few of them)
+        const float4 w = kept[m]; const uint o = at + 1 + 4 * walls++; g_lampNear[o] = asuint(w.x); g_lampNear[o + 1] = asuint(w.y); g_lampNear[o + 2] = asuint(w.z); g_lampNear[o + 3] = asuint(w.w);
+    }
+    g_lampNear[at] = walls;
 }

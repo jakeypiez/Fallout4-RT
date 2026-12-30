@@ -877,6 +877,46 @@ same rays on over up to eight bounces, in place of the last point of the list be
 - **Measured here** (RTX 5090): every ray pass of `rt_test` within 1 % at 2560 x 1440 in 3840 x 2160 (two runs each); 51 of 51 test pictures the same
   byte for byte. On the walk through Boston: indirect trace 1.277 and 1.278 ms, frame 7.94 and 7.92 ms (one lap each).
 
+#### White dots while walking, without Ray Reconstruction (`F4RHI_GI_RARE`, on)
+
+- **Seen (2026-12-29, Diamond City, DLSS off, path tracing, 3024 x 1898):** white dots on the held rifle and the sleeve, at
+  other places every frame, only while the player walks. With `F4RHI_GI=0` they are gone; with the sun's or the lamps'
+  shadows or the reflections off they stay.
+- **Cause 1, the history of what the player holds:** everything in first person lies on the near plane for the passes, and
+  the accumulation asks whether last frame's surface was as far from last frame's camera as this point is. Measured from
+  where the camera was, the answer was no at every step, so the weapon began again from one ray a pixel in every frame.
+  `rt_denoise.hlsl` (`held`) and `rt_lights.hlsl` now compare such pixels with their own distance: they go where the camera
+  goes. This holds for the sun's shadow and the lamps as well, and for the rare light under Ray Reconstruction.
+- **Cause 2, rare bright samples:** the own denoiser had no counterpart to `F4RHI_RR_GIRARE`
+  ([3.10](#310-dlss-ray-reconstruction-hdr-reflex)), so on every surface that has just come into view a ray that finds a
+  lamp was a dot until the history was long. The same split now runs on the half-resolution trace (`rt_gi.hlsl`, `RareSplit`
+  and `RareSum`): the rare part is averaged over up to 24 frames and 6 filter steps by itself and added back.
+- **Offline (`rt_test`, `rt_test_moving.inl`), a closed room lit by a small glowing box:** dots in the fourth frame after a cut
+  5,366 before, 28 after; slow shimmer of the settled room 8.4 % before, 1.3 % after. The light's mean is 0.0366 against 0.0379
+  of the raw trace; before it was 0.0209, since the clamp of the accumulation cut the rare samples off. So rooms with a
+  small lamp are brighter than they were with DLSS off, and right.
+- **How many frames:** 96 as under Ray Reconstruction left 5 % of a lamp's light 128 frames after it was switched off (0.4 %
+  without the split); 24 leaves 0.5 %.
+- **Cost:** 0.8 ms at 3024 x 1898 with DLSS off (`gi denoise` 0.47 to 1.26 ms of some 20 ms). None with Ray Reconstruction,
+  where this path does not run.
+
+#### The game's floating dust (`F4RHI_DUST`, 0)
+
+- **Seen (the same place):** faint pale spots that drift over dark walls. They are the dust the game hangs about the player
+  (`attachfxmist01.nif`, shapes `BitsAnim` and `BitsDefucus`), in the original renderer too. The dust is unlit: where the
+  traced light leaves a wall darker than the game's ambient did it keeps its brightness. A mote was 2 to 6 times as bright as
+  the wall behind it in the original, 8 to 11 times and at worst 20 here.
+- **Now:** these particles are not shown while the traced indirect light is on. Counted: spots on the open walls that are in
+  one picture only, 12 pictures of a still view a setting, in one session. DLSS off: 6.6 a picture with all the dust, 3.2 at
+  20 %, 2.6 at 0. Looked at one by one, the 31 left at 0 are wires, railings, edges and a crow; no mote. At 20 the
+  largest motes could still be made out on a near-black wall, so 20 was not kept.
+- With DLSS on quality these walls had a second kind of moving spot, which is not dust: see the flecks of `F4RHI_RR_GIRARE_K` in
+  [3.10](#310-dlss-ray-reconstruction-hdr-reflex).
+- They are told by the shape's name and its texture together, since sparks, explosions and laser hits use the same textures.
+  Also covered: `PCloudDust...` (`dustfloating*.nif`, `cameraattachdust*.nif`), not seen in a test.
+- `F4RHI_DUST` (0 to 100, an environment variable) sets it, also while the game runs; 100 is the game's own. `F4RHI_FXLOG=1` names every effect material the
+  game draws, once each, in the log.
+
 #### Tried and left out
 
 | What | Result | Why it is out |
@@ -907,7 +947,8 @@ too (`F4RHI_PIPBOYLIGHT_MODE=1`). Emissive lights are **built, switched off**. C
 - **How, game side:** `DrawWorld::DeferredLightsImpl` 0x1428529b0 calls `F4RHI_LightShadows` at three stages: before
   its light loop (the plan), per light (taken or declined), and after the loops (the pass runs and adds its result to
   the game's diffuse and specular light targets). A declined light is drawn by the game as always, so none is lost.
-  Declined: lights with a projected texture, more than 1,000 lights a frame, lights beyond 8,000 units.
+  Declined: more than 1,000 lights a frame, lights beyond 8,000 units, and until 2026-12-30 lights with a projected texture
+  (next heading).
 - **How, the pass (`rhi/rt/rt_lights.hlsl`):**
   - The lights go into a grid over the view.
   - For each pixel the exact unshadowed diffuse and specular are summed over the lights of its cell (up to 32 by
@@ -933,6 +974,17 @@ too (`F4RHI_PIPBOYLIGHT_MODE=1`). Emissive lights are **built, switched off**. C
   - Look against the game's own lamp shader with no occluder: 0.036 % difference.
 - `F4RHI_LIGHTSHADOWS_MAPS` (default 0) can stop the game rendering the shadow maps the pass no longer needs; no
   in-game result is recorded for it.
+
+#### Light through roofs and walls (`F4RHI_LAMPGOBO`, on; `F4RHI_LAMPWALLS`, 2)
+
+- **Seen:** the light of a ceiling fan came out through the roof and turned on the ground far outside the house.
+- **Cause 1, lamps the pass declined:** lamps that throw a picture (fans, fire barrels, klaxons, caged bulbs: 115 kinds, some
+  3,300 placed) were left to the game, which draws them without a shadow. The pass now takes them, picture included (`rhi/rt/gobo.inl`).
+- **Cause 2, lamps close to a wall:** a shadow ray stops short of its lamp, for the lamp's own bulb and shade. With a wall in that last
+  stretch the lamp lit the room behind it. The walls near each lamp are now found once a frame and stop the light.
+- **Checked:** the fan, and eight more places where a lamp lit through a wall (Pickman Gallery, Saugus Ironworks, Croup Manor,
+  Andrew Station, Layton Towers, Diamond City Security, Shaw High School, Cambridge). Offline, `lights_test` check 24.
+- How it works, its limits and a false wall found on the way: [`rt_lights.md`](rt_lights.md) 3.1.
 
 #### Light classes and fill lights
 
@@ -987,7 +1039,7 @@ The first version failed its first run in the game; the version in this tree is 
   shadows. No game source is changed.
 - **How:** in first person the light sits at a fixed offset from the camera instead of the animated arm, so shadows
   do not sway. The player's own instances carry a mask bit this light's rays leave out. A light within 50 units of
-  the eye counts as first person. Taking the light loses its projected pattern.
+  the eye counts as first person. Taking the light loses its projected pattern (other lamps keep theirs since 2026-12-30).
 - **Why it was reworked:** the first version lit the first-person hand and weapon from the new place 12.8 units from
   the eye, which turned them white, and added about 0.2 ms to the lamp pass. Now those pixels are lit by the light
   where and as the game has it (`F4RHI_PIPBOYLIGHT_FP=1`), every other pixel from the pass's place, and the player's
@@ -1305,21 +1357,26 @@ DLSS before post-processing, motion-vector corrections and frame generation are 
   which runs before the upscaler's slot, and reached the model as glowing discs some 25 pixels wide, at other places
   every frame: white spots that flicker. No limit on the model's input can take those out.
 - **Fix, `F4RHI_RR_GIRARE` (on; 0 switches it off):** `rt_gi.hlsl` `RareSplit` cuts a sample of the raw indirect
-  light that is brighter than 4 times the mean of its 5 x 5 neighbours on the surface (the two brightest left out)
-  before the game sees it. What was cut is averaged over up to 96 frames and 6 filter steps at half resolution and
-  added back, so the light's sum is kept; everything else reaches the model raw as before.
+  light that is brighter than 2 times (4 until 2026-12-30, see below) the mean of its 5 x 5 neighbours on the surface
+  (the two brightest left out) before the game sees it. What was cut is averaged over up to 24 frames (96 until then) and 6 filter
+  steps at half resolution and added back, so the light's sum is kept; everything else reaches the model raw as before.
   - Same room: 7,530 lone pixels to 1, the discs gone. The model used to lose most of that light: the picture's mean
     goes from 1.07e-3 to 1.69e-3 (linear), its dark half from 6.0e-4 to 9.9e-4. The mean change of 8 x 8 blocks
     between pictures half a second apart is 4.0 %, against 3.7 % with no indirect light at all (the held weapon sways).
   - Sanctuary at noon and the Dugout Inn: mean brightness within 0.1 % and 1.3 %, less change between pictures.
-  - The light cut this way follows a lamp switched on or off over up to 96 frames, not at once.
+  - The light cut this way follows a lamp switched on or off over up to 24 frames, not at once.
   - `F4RHI_RR_GIRARE_K`, `_HISTORY` and `_FILTER` change the three numbers while the game runs.
-  - **With more than one bounce ray** (`F4RHI_RTQUALITY` high and ultra, `F4RHI_GI_SPP`) lamps are found that many times
-    more often. Leaving out the two brightest neighbours is then not enough: the others raise the mean until nothing
-    counts as rare, and faint soft specks stood on the dark walls of Vault 88. So the neighbours above the limit are left
-    out as well and the mean is taken again, twice. Small bright tops counted in one settled view there, texture detail
-    included: one ray 1010 to 1090; four rays 1330 before, 1060 after; 16 rays 2420 before, 1120 after. One ray runs
-    as before.
+  - **With more than one bounce ray** (`F4RHI_RTQUALITY` high and up, `F4RHI_GI_SPP`) lamps are found that many times more often.
+    Leaving out the two brightest neighbours is then not enough for the pass's own denoiser, so for it the neighbours above the limit are
+    left out as well and the mean is taken again, twice.
+  - **Not under Ray Reconstruction (2026-12-30):** there the repeated mean itself was a fault. It cuts many samples to one height, and
+    the model drew that as pale flecks and short squiggles on dim walls, at other places every frame (Diamond City, path tracing).
+    Fine detail that changes between pictures of a green wall band while walking: 6.6 % with it, 4.2 % without, 4.1 % with no split at all.
+  - **Why 2 and not 4:** without the repeated mean both are calm on that wall. The higher the limit, the more single samples the model
+    draws as white specks in sunlit rooms: West Everett Estates, 0.2 a picture at 2 and 1.2 at 4.
+  - **Why 24 frames:** 96 was no calmer, and bounced light took some 4 s to follow a lamp.
+  - An interim build of the same day used 16 with the repeated mean. It cured the flecks and brought the white specks back at West Everett.
+  - The fault the split is for stays cured in Vault 88.
 - **Open:** the knee on its own.
 
 #### DLSS before post-processing (`F4RHI_DLSS_HDR=1`; off by default, the row "Upscale before effects")
@@ -1850,7 +1907,10 @@ are missing from it.
 | `F4RHI_DLSS_RR_DUMP`, `_DUMP_LEAN` | 1 | 0 | — | — | Diagnostic: writes the model's inputs and output of one frame at each named shot (lean: only the lit picture before and after) |
 | `F4RHI_RR_GIHALF` | 1 / 2 | 0 | — | — | Indirect light on a half grid under Ray Reconstruction |
 | `F4RHI_RR_GIRARE` | 0 / 1 | 1 | — | — | Rare bright samples of the indirect light are averaged apart under Ray Reconstruction (no flickering white spots in dark rooms) |
-| `F4RHI_RR_GIRARE_K`, `_HISTORY`, `_FILTER` | 1 up; 1 to 250; 0 to 7 | 4; 96; 6 | — | — | Tuning of it: what counts as rare, frames and filter steps averaged over |
+| `F4RHI_GI_RARE` | 0 / 1 | 1 | — | — | The same for the own denoiser, so without Ray Reconstruction (no white dots on what has just come into view) |
+| `F4RHI_DUST` | 0 to 100 | 0 | — | — | How much of the game's floating dust is left while the traced indirect light is on, in per cent |
+| `F4RHI_FXLOG` | 0 / 1 | 0 | — | — | Diagnostic: names every effect material the game draws in the log |
+| `F4RHI_RR_GIRARE_K`, `_HISTORY`, `_FILTER` | 1 up; 1 to 250; 0 to 7 | 2; 24; 6 | — | — | Tuning of it: what counts as rare, frames and filter steps averaged over |
 | `F4RHI_DLSS_HDR` | 0 / 1 | 0 | — | live | DLSS before post-processing ("Upscale before effects") |
 | `F4RHI_DLSS_HDR_FLAGS`, `_STRETCH`, `_KEEPJITTER` | bits, bits, 1 | 25, 15, 0 | — | — | Tuning of that path |
 | `F4RHI_MV` | bit mask 0..15 | 0 | — | — | Motion-vector corrections (1 wind, 2 distant objects, 4 clear, 8 fill) |
@@ -1869,6 +1929,7 @@ are missing from it.
 
 | Switch | Values | Built-in default | Play | Options | What it does |
 |---|---|---|---|---|---|
+| `F4RHI_TOPLEVEL` | `build` | — | — | — | The scene's top-level structure built for build speed, as before 2026-12-30, not for trace speed |
 | `F4RHI_CASTERS` | 1 | 0 | 1 (ini) | restart | Objects outside the view still cast traced shadows |
 | `F4RHI_CASTER_RANGE` | 1000..40000 | 10000 | 16000 (ini; the release default stays 10000) | live | Distance objects are kept as casters |
 | `F4RHI_CASTER_SKINRANGE`, `_CASTER_SCAN`, `_CASTER_NEED`, `_CASTER_NOT` | units, N, mask, mask | the range, 4096, 0x200 (bit 9), 0xC000000 (bits 26 and 27) | — | — | Caster feed tuning |
@@ -1939,6 +2000,8 @@ are missing from it.
 | `F4RHI_GI` | 0 / 1 / `restir` | 0 | 1 (ini) | restart (menus offer 0, 1) | One bounce of traced indirect light |
 | `F4RHI_GI_RESTIR` | 1 | 0 | — | — | Same as `F4RHI_GI=restir` |
 | `F4RHI_GI_SPP`, `_GI_BLEND`, `_GI_AMBSCALE`, `_GI_FLOOR`, `_GI_SUN` | numbers | as `F4RHI_RTQUALITY`, 1, 1 (0.9), auto, auto | — | — | Indirect pass tuning |
+| `F4RHI_PATH_GO` | 0 to 100 | 3 | — | — | Path tracing: the second bounce's chance is this times the hit's colour, at least 1/4; 0: always |
+| `F4RHI_LEANTRACE` | 0 / 1 | 1 | — | — | Path tracing: trace shaders built for it alone; the same picture |
 | `F4RHI_GI_LIGHTS`, `_GI_EMISSIVE`, `_GI_ALBEDO`, `_GI_LIT`, `_GI_BACKFACE` | numbers | 2, 1.0, 0.5, 0, 0 | — | — | What hits are lit by, and their colour |
 | `F4RHI_GI_BOUNCES` | N / `all` | 1 | — | — | Further bounces (2 or more switch the cache on) |
 | `F4RHI_GI_INDOORS` | 0 / 1 / 2 | 0 | — | live | Interiors only: further bounces added (2: brighter) |
@@ -1952,6 +2015,10 @@ are missing from it.
 | Switch | Values | Built-in default | Play | Options | What it does |
 |---|---|---|---|---|---|
 | `F4RHI_LIGHTSHADOWS` | 1 | 0 | 1 (ini) | restart | Local lights lit and shadowed by the traced pass |
+| `F4RHI_LAMPGOBO` | 0 / 1 | 1 | — | — | Lamps that throw a picture (ceiling fans, fire barrels) are lit and shadowed by the pass; 0: left to the game, through walls |
+| `F4RHI_LAMPGOBO_SKIP` | 0 to 252 | 32 | — | — | How far short of such a lamp its shadow rays stop |
+| `F4RHI_LAMPWALLS` | 0 / 1 / 2 | 2 | — | — | A wall close to a lamp stops its light: no, for what the camera sees, for bounced and reflected light too |
+| `F4RHI_GOBOLOG` | N | 0 | — | — | Diagnostic: logs the first N lamps with a picture |
 | `F4RHI_LIGHTSHADOWS_SHADE` | 0..252 | 64 | 40 (ini) | live | How far a lamp's own fitting may shadow it |
 | `F4RHI_LIGHTSHADOWS_RANGE`, `_CANDIDATES`, `_RAYS`, `_HALF`, `_MAPS` | numbers | 8000, 32, 1, 1, 0 | — | — | Reach, lights tried a pixel, rays, half resolution, game shadow maps skipped |
 | `F4RHI_LIGHTSHADOWS_DENOISE`, `_HISTORY`, `_ATROUS`, `_TEMPORAL`, `_SPATIAL` | numbers | 2, 24, 3, 0, 1 | — | — | Lamp denoiser and reuse |

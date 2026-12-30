@@ -258,23 +258,38 @@ stand down while the pass has a plan, so such a light has no shadow at all). Non
 
 | declined for | why | what could be done |
 | --- | --- | --- |
-| a projected texture (technique 0x1000) | the pass has no way to sample the light's texture (first in-game run: 11 a frame in the vault, 2 to 3 outdoors, 1 to 2 at Faneuil Hall) | see below |
+| a projected texture (technique 0x1000) | taken since 2026-12-30 (below). Declined only with `F4RHI_LAMPGOBO=0`, or if its picture cannot be shared | - |
 | a negative colour, fade or dimmer | "negative lights" (LIGH flag 0x4) take light away; the pass's shares assume light is added | - |
 | further than `F4RHI_LIGHTSHADOWS_RANGE` (8,000) + radius from the eye | the light grid ends there | raise the switch (up to 60,000; the grid's cells grow with it) |
 | more than 1,000 lights in a frame | buffer size | - |
 | a shape of the table's last row | | - |
 | unreadable | no NiLight, a radius outside 0.01..100,000, a position, falloff, cone or box that is no finite number, or a fault while reading | each has its own count in the log |
 
-*What covering projected-texture lights would take.* The game's shader (`DF_PROJECTED`) multiplies the spot's
-light by a texture sampled at the pixel's place in the light's own projection (the light's view-projection matrix,
-which `BSDFLightShader` sets per light, and the texture at BSLight +0x158). The pass would need (1) that matrix and
-texture read at stage 1, per light; (2) the textures in the pass's reach - they are Direct3D 11 textures of the game,
-so each has to be shared or copied to the Direct3D 12 side as the albedo target is, a handful a frame, cached by
-pointer; (3) a texture index and the matrix in the light record (a second record, as box lights have) and one
-sample in `Lamp()` - which then makes the unshadowed light of such a pixel depend on a texture fetch per candidate
-light. Half of it (the record and the sample) is small; the texture sharing is the work, and the look check has
-to be redone for it. Until then these lights keep the game's draw: shadow-mapped if the game gave them a shadow
-(none of the 11 in the vault has one), unshadowed otherwise.
+*Projected-texture lights* (`rhi\rt\gobo.inl`, `Gobo` in `rt_lights.hlsl`; `F4RHI_LAMPGOBO`, on). The game has 115 kinds of light that
+throw a picture, placed some 3,300 times: ceiling fans, fire barrels, klaxons, caged bulbs, water. While they were declined the game
+drew them, and with no shadow map their light went through roofs and walls: a ceiling fan's blades turned on the ground outside the
+house. Now each picture is copied once, with smaller copies for a distance, into a texture both devices can read (30 at a time, at
+most 1,024 texels wide), its number and the light's rotation go into a second record, and `Lamp()` multiplies by it as the game does.
+
+- **Shadow rays of such a lamp stop up to 32 units short** (`F4RHI_LAMPGOBO_SKIP`; half the way at most). The picture is the shadow
+  of what the lamp sits in, a torn shade, a cage or a barrel's grating up to 28 units away, which must not shadow it again.
+- Hits of indirect and reflection rays are lit by these lamps too, without the picture.
+
+*Walls close to a lamp* (`F4RHI_LAMPWALLS`, 2). Every lamp's shadow rays stop short of it, for its own bulb and shade. A lamp 10 units
+from a wall therefore lit the room behind that wall. Now a wall or ceiling in that last stretch stops the light:
+
+- **Once a frame, for each lamp** (`rt_lights.hlsl`, `walls`): 128 rays go out from the lamp, as far as its shadow rays may stop short.
+  A surface they meet is a wall if it goes on in its own plane for 48 units on both axes (looked for at 24 and at 48), faces the
+  lamp, and at least 3 rays met it. Up to 8 planes a lamp are kept, for up to 1,024 lamps.
+- **For each shadow ray** (`LampWallAt`): where the pixel's line crosses such a plane in the stretch left out, a short ray looks
+  whether something is there. The other rays pay for a comparison only.
+- **0** is the state before, **1** checks what the camera sees, **2** also hits of indirect and reflection rays.
+- **A first version** searched for walls at every pixel and left its code in the indirect trace, which cost 12 % of that trace
+  even when switched off.
+- **A false wall, found and fixed:** in Diamond City's Security office two lit walls went dark (about a quarter of one picture). The
+  lamp there stands in a floor lamp (`Floorlamp01On`); most likely its own shade passed for a wall, because the ceiling or other
+  things near its plane were taken for its other end. With the stricter test above the walls are lit again (1.7 % of that picture
+  darker, 2.0 % brighter, which is noise). `lights_test` has a case that fails with the looser test.
 
 The every-600-frames log line `lamps: kinds a frame` (6) has a count for every row of both tables, each as
 "all / shadow-casting in the game", and for a declined shape its value.
@@ -512,6 +527,20 @@ game's real scene; two-device mode.
   shadow (10 to 90 % of the lamp) covers many pixels where a point source leaves none, and the pass agrees with 64
   rays a light. The trace is timed with and without the second ray.
 
+### 5.6 Check 24: projected textures and walls close to a lamp (`lights_test -gobo` alone, in the full run too)
+
+RTX 4090, 2560x1440. Pictures against the game's own formula on the CPU, then:
+
+| check | result |
+| --- | --- |
+| lamp 10 units behind a wall 8 thick, rays 40 short | 68.7 % of its light came through; 0.0000 % with the wall check |
+| lamp in a closed shade 40 units across | 0.000 % of its light lost to the check |
+| the same in a shade seen from inside, with two things beside it 4 units off its side's plane | 0.000 % lost (20.6 % with the looser test that failed in the Security office) |
+| three lamps 12 units before a wall or under the ceiling, on their own side | 0.000 % apart |
+| lamp 10 units before a free-standing screen | 0.0000 % from rays that stop 4 units short; 218.7 % without the check |
+| time, 203 lamps whose rays stop up to 24 units short | 2.06 ms with the check, 2.05 without |
+| time, a picture on every one of 200 lamps | 2.34 ms against 1.97 (the game has a few in view) |
+
 ## 6. Recipe for the in-game agent
 
 Needs: the executable built from this branch (`devtools\build_custom.ps1`; with the deployed executable the switch
@@ -532,7 +561,7 @@ Log lines to read first (every run with the switch on):
 - once: `lamps: material target format N` (or the albedo line)
 - whenever it changes: `lamps: the first-person projection: from the shadow state of the context the game renders with (+0x8a0)` (or `from the default context's shadow state`, `worked out from the first-person camera's cache entry`, `not found - …`)
 - every 600 frames: `lamps: X lights a frame taken (Y of them shadow-casting in the game); most lights in a grid cell N (frames with more than K: M); first-person projection: A frames from the game's shadow state, B worked out from the first-person camera, C without (arm's length, no rays); the body's source size in use / idle / off; T ms a frame on the CPU, waits included; plan P; rectangle WxH of WxH, the pass's textures N MB (and four shared ones of the rectangle's size)`
-- every 600 frames: `lamps: kinds a frame, all / shadow-casting in the game. Taken: point …, spot …, hemisphere …, box …. Declined (…): … in all: projected texture …, negative colour or fade …, beyond 8000 units …, over 1000 lights …, another shape … (shape value 0 none …, 1 screen …, 4 custom …, 5 box …, 2 / 3 / 6 …, other …), unreadable: no NiLight …, radius …, position …, attenuation …, cone …, box …, fault …`
+- every 600 frames: `lamps: kinds a frame, all / shadow-casting in the game. Taken: point …, spot …, hemisphere …, box …. Declined (…): … in all: projected texture … (0 unless `F4RHI_LAMPGOBO=0`), negative colour or fade …, beyond 8000 units …, over 1000 lights …, another shape … (shape value 0 none …, 1 screen …, 4 custom …, 5 box …, 2 / 3 / 6 …, other …), unreadable: no NiLight …, radius …, position …, attenuation …, cone …, box …, fault …`
 - any line with `lamps:` and `off` or `failed` is a failure: the lights taken that frame are missing.
 
 Pass for the log: X about the number of lamps in view; first-person projection "from the game's shadow state" on

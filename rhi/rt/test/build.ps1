@@ -24,7 +24,7 @@ if (-not $dxc) { throw 'dxc.exe not found in the Windows SDK' }
 $shaders = @(
     @('rt_prep.hlsl', 'main', 'kRtPrepCs', 'rt_prep_cs.h'),
     @('rt_shadow.hlsl', 'main', 'kRtShadowCs', 'rt_shadow_cs.h'),
-    @('rt_gi.hlsl', 'trace', 'kRtGiTraceCs', 'rt_gi_trace_cs.h'),
+    @('rt_gi.hlsl', 'trace', 'kRtGiTraceCs', 'rt_gi_trace_cs.h'), @('rt_gi.hlsl', 'trace', 'kRtGiTraceLeanCs', 'rt_gi_trace_lean_cs.h'),
     @('rt_gi.hlsl', 'upsample', 'kRtGiUpsampleCs', 'rt_gi_upsample_cs.h'),
     @('rt_gi.hlsl', 'downsample', 'kRtGiDownsampleCs', 'rt_gi_downsample_cs.h'),
     @('rt_denoise.hlsl', 'temporal', 'kRtTemporalCs', 'rt_temporal_cs.h'),
@@ -38,7 +38,7 @@ $shaders = @(
     @('rt_cache.hlsl', 'cache_update', 'kRtCacheUpdateCs', 'rt_cache_update_cs.h'),
     @('test\bounce_test.hlsl', 'pathref', 'kBounceTestPathrefCs', 'bounce_test_pathref_cs.h'),
     @('test\restir_test.hlsl', 'gbuffer_jitter', 'kRestirTestGbufferCs', 'restir_test_gbuffer_cs.h'),
-    @('rt_lights.hlsl', 'census', 'kRtLightsCensusCs', 'rt_lights_census_cs.h'),
+    @('rt_lights.hlsl', 'census', 'kRtLightsCensusCs', 'rt_lights_census_cs.h'), @('rt_lights.hlsl', 'walls', 'kRtLightsWallsCs', 'rt_lights_walls_cs.h'),
     @('test\rt_test.hlsl', 'gbuffer', 'kRtTestGbufferCs', 'rt_test_gbuffer_cs.h'),
     @('test\rt_test.hlsl', 'composite', 'kRtTestCompositeCs', 'rt_test_composite_cs.h'),
     @('test\rt_test.hlsl', 'godrays', 'kRtTestGodraysCs', 'rt_test_godrays_cs.h'),

@@ -57,6 +57,14 @@ static void PathTests(const std::string& out)
     // last frame's indirect light and the lit picture are not asked for when paths are on: the flags change nothing
     { Opt f = q; f.flags |= rtp::FLAG_FEEDBACK | rtp::FLAG_LIT; BReset(false); double a = MeanLum(PathRaw(views[1].c, q, false, 4, 8)); BReset(false); double b = MeanLum(PathRaw(views[1].c, f, false, 4, 8));
       Expect(a == b, "with paths on nothing is taken from the screen or from last frame: %.6f with the feedback and lit flags, %.6f without", b, a); }
+    // the chance of the second bounce (Constants::pathGo) changes the noise alone; the lean build of the trace changes nothing at all. (These walls are pale:
+    // with the game's 3 every path would go on, so the chance is taken down here until most of them do not.)
+    { gPathGo = 0; BReset(false); const Img all = PathRaw(views[1].c, q, false, 4, 256); BReset(false); const Img all1 = PathRaw(views[1].c, q, false, 4, 1);
+      for (const float go : { 0.6f, 0.1f }) { gPathGo = go; BReset(false); const Img some1 = PathRaw(views[1].c, q, false, 4, 1); BReset(false); const Img some = PathRaw(views[1].c, q, false, 4, 256); const double m = MeanLum(some) / MeanLum(all), e = BlockError16(some, all), d = BlockError16(some1, all1);
+          Expect(d > 0 && std::fabs(m - 1) < 0.005 && e < 0.03, "the second bounce traced for a share of the paths (%.1f x the colour, at least 1/4): %.4f of the light with all of them (within 0.5 %%), %.4f from it in 16 x 16 blocks (< 0.03); one frame %.4f (> 0: some were left out)", go, m, e, d); }
+      gPathGo = 3;
+      BReset(false); const Img lean = PathRaw(views[1].c, q, false, 4, 2); passes.settings.lean = false; BReset(false); const Img full = PathRaw(views[1].c, q, false, 4, 2); passes.settings.lean = true;
+      double worst = 0; for (size_t i = 0; i < full.p.size(); ++i) worst = std::max(worst, (double)std::fabs(full.p[i] - lean.p[i])); Expect(MeanLum(full) > 0 && worst <= 1e-3 * MeanLum(full), "the lean build of the trace gives the full one's picture: largest difference of a pixel %.6f, mean %.4f", worst, MeanLum(full)); }
     // ---- 3. sealed rooms and response -------------------------------------------------------------------------------
     { objects[iBPlug].on = true; BReset(false); const Img shut = PathRaw(views[0].c, q, false, 4, 16); objects[iBPlug].on = false;
       Expect(MaxLum(shut) == 0, "the door shut: the sealed, unlit room gets exactly nothing: largest pixel %.6f (with the door open the mean is %.4f)", MaxLum(shut), open);

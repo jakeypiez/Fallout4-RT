@@ -14,6 +14,7 @@
 #pragma once
 #include <d3d12.h>
 #include <wrl/client.h>
+#include <cmath>
 #include <functional>
 #include <vector>
 
@@ -44,15 +45,15 @@ struct Constants {                 // rt_common.hlsli: RtCb. Matrices are row-ma
     UINT  lsFlags, lsCandidates; float lsLightNear, lsLightSize;   // LS_*; most lights of a grid cell looked at a pixel (1..128); a shadow ray stops this far short of the light; radius of the light's source (0: a point)
     float lsSpatialRadius; UINT lsMaxM; float lsSnap, lsBodySize; float pad1, contactLen, contactReach, pad2;   // contactLen, contactReach (FLAG_CONTACT): the march's length in units (0: 1.25 x the ray's start offset) and how far from the camera pixels get one. (pad1, pad2: free; rt_test uses pad1. It was beside geoNormalReach until lsFillSize and the thin-surface pair filled that row.)
     // spatial reuse radius in pixels; most frames a reservoir counts for; denoised shares above 1 - lsSnap are 1; the source radius instances of MASK_PLAYERBODY are shadowed with when it is larger than lsLightSize (0: off)
-    UINT  pathBounces; float pathGain, pad3, pad4;   // path tracing (rt_path.hlsli; docs\port\rt_path.md): the most bounces a path makes, in Gi(), RestirGi and Reflections (0, 1: off); what bounces 2 and up are multiplied by (1: as traced)
+    UINT  pathBounces; float pathGain, pathGo, pad4;   // path tracing (rt_path.hlsli; docs\port\rt_path.md): the most bounces a path makes, in Gi(), RestirGi and Reflections (0, 1: off); what bounces 2 and up are multiplied by (1: as traced); the second bounce's chance is pathGo times the hit's colour (0: always traced)
 };
 enum : UINT { LS_TEMPORAL = 1, LS_SPATIAL = 2, LS_GGX = 4, LS_FP_TRACE = 8, LS_FP_MATRIX = 16, LS_NOSHADOW = 32, LS_CENTRE = 64, LS_SIGNAL = 128 };   // (LS_SIGNAL is set by Lights() itself: Settings::lightsSignal)   // rt_common.hlsli: RT_LS_*
 enum : UINT { FLAG_SUN = 1, FLAG_FEEDBACK = 2, FLAG_TEX_GAMMA = 4, FLAG_AMB_GAMMA = 8, FLAG_LIT = 16, FLAG_BACKSUN = 32, FLAG_BACK_BLACK = 64, FLAG_ALL_LIGHTS = 128, FLAG_STATIC_HISTORY = 256, FLAG_OCCLUDER_DIST = 512,
               FLAG_WHITE_NOISE = 0x400, FLAG_CACHE = 0x800, FLAG_GEO_NORMAL = 0x1000, FLAG_JITTER_EXACT = 0x2000, FLAG_NO_RESCUE = 0x4000, FLAG_BACK_SHEETS = 0x8000,
-              FLAG_TRANSMIT = 0x10000, FLAG_TRANSMIT_DEBUG = 0x20000, FLAG_CONTACT = 0x80000 };   // CONTACT (F4RHI_CONTACTSHADOWS): rt_common.hlsli ContactShadow. (0x40000 is FLAG_FPSHADOW on the shelved branch w3-fpshadow.)   // rt_common.hlsli: RT_FLAG_* (FLAG_CACHE: rt_cache.hlsli; 1024 on branch w3-bounce, which is WHITE_NOISE here). Free: 0x40000 and up (docs\port\integration_w3.md keeps the list). TRANSMIT: instances marked INST_THIN let a share of the light through (docs\port\rt_transmission.md)
+              FLAG_TRANSMIT = 0x10000, FLAG_TRANSMIT_DEBUG = 0x20000, FLAG_CONTACT = 0x80000, FLAG_LAMPWALLS = 0x100000, FLAG_LAMPWALLS_GI = 0x400000 };   // CONTACT (F4RHI_CONTACTSHADOWS): rt_common.hlsli ContactShadow. (0x40000 is FLAG_FPSHADOW on the shelved branch w3-fpshadow.)   // rt_common.hlsli: RT_FLAG_* (FLAG_CACHE: rt_cache.hlsli; 1024 on branch w3-bounce, which is WHITE_NOISE here). Free: 0x40000 and up (docs\port\integration_w3.md keeps the list). TRANSMIT: instances marked INST_THIN let a share of the light through (docs\port\rt_transmission.md)
 enum : UINT { MASK_OPAQUE = 1, MASK_CUTOUT = 2, MASK_GLASS = 4, MASK_PARTICLE = 8, MASK_PLAYERBODY = 16, MASK_LOD = 32, MASK_PLAYER = 64 };   // PLAYER: what hangs under the player's own nodes while the player's light is in the lamp pass (F4RHI_PIPBOYSHADOW; rt_common.hlsli RT_MASK_PLAYER): met by every ray but that light's own   // LOD: distant-LOD stand-in shapes (F4RHI_LODCASTERS): shadow rays alone   // PLAYERBODY: rt_common.hlsli
 enum : UINT { INST_CUTOUT = 1, INST_GLASS = 2, INST_UV = 4, INST_TWOSIDED = 8, INST_THIN = 16, INST_THIN_TRI = 32, INST_NOGLOW = 64, INST_VALPHA = 128 };   // NOGLOW: the shape's glow is in the lights' lists as lights of its own (F4RHI_EMISSIVE_LIGHTS): the indirect light's hits leave its emissive out   // THIN: a leaf, a cloth, a shade (with FLAG_TRANSMIT; the instance must be non-opaque in the top-level structure and its geometry NO_DUPLICATE_ANYHIT_INVOCATION, as glass). THIN_TRI (with THIN and UV): only the triangles whose normal word has bit 0 set are thin (rt_thin.h tells sheets from trunks)
-enum : UINT { LIGHT_SPOT = 1, LIGHT_HEMI = 2, LIGHT_FLAT = 4, LIGHT_NOSHADOW = 8, LIGHT_SPECULAR = 16, LIGHT_NOROUGH = 32, LIGHT_NORIM = 64, LIGHT_BOX = 128, LIGHT_SKIP_SHIFT = 10 };   // bits 10..15 (Lights() alone): in units of 4, how far from the light its shadow rays stop when that is more than lsLightNear (a bulb inside its shade); half the way to the light at most.   // the last four: Lights() alone. LIGHT_BOX: lit only inside a box; `exponent` = the index in the light buffer of the box's record (LightBoxRecord). Lights(): bits 16..31 of entry i = 1 + this frame's index of the light that had index i last frame (0: gone)
+enum : UINT { LIGHT_SPOT = 1, LIGHT_HEMI = 2, LIGHT_FLAT = 4, LIGHT_NOSHADOW = 8, LIGHT_SPECULAR = 16, LIGHT_NOROUGH = 32, LIGHT_NORIM = 64, LIGHT_BOX = 128, LIGHT_SKIP_SHIFT = 10, LIGHT_GOBO = 0x80000000u };   // bits 10..15 (Lights() alone): in units of 4, how far from the light its shadow rays stop when that is more than lsLightNear (a bulb inside its shade); half the way to the light at most.   // the last four: Lights() alone. LIGHT_BOX: lit only inside a box; `exponent` = the index in the light buffer of the box's record (LightBoxRecord). Lights(): bits 16..31 of entry i = 1 + this frame's index of the light that had index i last frame (0: gone)
 struct Instance {                  // rt_common.hlsli: RtInstance. One per instance of the top-level structure, in its order
     UINT attrBase, tex; float alphaRef; UINT flags;
     float uvRect[4];
@@ -65,6 +66,15 @@ struct Light {                     // rt_common.hlsli: RtLight (64 bytes). color
     float axis[3], cosOuter;           // spot / hemisphere axis (unit, away from the light); cosine of the cone's half angle
     float atten[3], exponent;          // the game's a0, a1, a2: falloff (1 - sat(a0 + a1 sat(d / radius)^a2))^2.2; the cone's exponent
 };
+// The record a LIGHT_GOBO light points at (its `exponent` is the entry's index; the light's own exponent is kept in the record): the picture a lamp throws.
+// rows: the light's rotation, row 0 along its axis. A cone's picture is a plain projection as wide as the cone; any other light's is two round halves above each
+// other, ahead and behind. slot: which g_matTex; width: the picture's width in texels.
+inline Light LightGoboRecord(const Light& l, const float* rows, UINT slot, UINT width)
+{
+    Light g = {}; const bool cone = (l.flags & LIGHT_SPOT) != 0; const float c = l.cosOuter < 0.02f ? 0.02f : l.cosOuter > 0.9999f ? 0.9999f : l.cosOuter;
+    for (int k = 0; k < 3; ++k) { g.axis[k] = rows[k]; g.pos[k] = rows[3 + k]; g.color[k] = rows[6 + k]; }
+    g.radius = (float)slot; g.exponent = l.exponent; g.cosOuter = cone ? c / std::sqrt(1 - c * c) : 0; g.atten[0] = (float)width * (cone ? 0.5f * g.cosOuter : 0.25f); return g;   // atten[0]: texels a radian, for the choice of the smaller copy
+}
 // The record a LIGHT_BOX light points at, an entry of the same buffer (outside the lights' own indices): a point p is
 // inside when |dot(p - centre, rows[k])| <= half[k] for k = 0, 1, 2 (rows: 9 floats, the game's BSLight rotation rows).
 inline Light LightBoxRecord(const float* centre, const float* half, const float* rows)
@@ -87,16 +97,24 @@ struct Frame {
     ID3D12Resource* motion = nullptr;   // target 32, R16G16_FLOAT
     D3D12_GPU_VIRTUAL_ADDRESS tlas = 0, instances = 0, triAttr = 0, lights = 0, lightGrid = 0;   // instances: Instance[]; triAttr: UINT[]; lights: Light[] (0: none); lightGrid: BuildLightGrid's buffer (0 with gridDim 0)
     ID3D12Resource* lit = nullptr;      // FLAG_LIT: last frame's diffuse light a pixel (the game's target 33 as it stood at the end of the frame), full resolution, NON_PIXEL_SHADER_RESOURCE; null clears the flag
+    D3D12_GPU_VIRTUAL_ADDRESS lampNear = 0;   // the walls close to each of `lights` (Passes::Bind fills it in for its own frame; the reflections and ReSTIR take it from Passes::LampNear(lights)); 0 clears FLAG_LAMPWALLS and _GI there
     D3D12_GPU_VIRTUAL_ADDRESS cache = 0, cacheCb = 0;   // FLAG_CACHE: the radiance cache's table and constants (rtp::RadianceCache::Attach fills both and sets the flag; rt_cache.h); 0 clears the flag
     Constants c = {};
 };
+// Path tracing, and none of what the lean builds of the tracing shaders leave out (rt_common.hlsli, RT_LEAN) is asked for. With paths on the light cache
+// and last frame's picture are not looked at whatever their flags say.
+inline bool Lean(const Constants& c) { return c.pathBounces > 1 && !(c.flags & (FLAG_ALL_LIGHTS | FLAG_OCCLUDER_DIST | FLAG_TRANSMIT | FLAG_TRANSMIT_DEBUG)); }
 struct Settings {
+    bool lean = true;                   // the lean build of the indirect trace where it does (false: the full one, the same picture)
     bool denoise = true;                // off: the results are the raw traces
     bool giTextures = true;             // set false BEFORE Init when Gi() will never be called (another pass has the indirect light: rtp::RestirGi): its four textures are not made (116 MiB at 3840x2160)
     bool giFull = false;                // with denoise off: the indirect light is traced at every pixel (GiResult() is that raw trace; no upsample). For DLSS Ray Reconstruction (docs\port\dlss_rr.md), which wants one independent sample a pixel
     UINT giHalfSplit = 0;               // with denoise off and giFull off (the half-resolution trace handed over raw): not 0 = a sample brighter than giHalfSplitK times its brightest neighbour on the same surface is cut to that before the upsample, and the cut part goes to the one traced pixel times this gain (4 keeps the mean; 1 gives full-resolution-sized outliers at a quarter of their number, darker). F4RHI_RR_GIHALF=2; rt_gi.hlsl OutlierSplit. The cut part goes once to the traced pixel and gain - 1 times to one other of its 2 x 2 (giHalfSplitWhere 0: the diagonal one, 1: one of the three at random). Measured (rr_test.exe -specks): rank 3 spoils sunlit scenes; k 2, rank 0 leaves them as they were
     bool giRare = false;                // with giFull: rare bright samples (a dark room's few rays that find a lamp) are taken out of the raw trace before the game sees it, averaged over time and the surface at half resolution and added back smooth; the light's sum is kept. F4RHI_RR_GIRARE; rt_gi.hlsl RareSplit
-    float giRareK = 4.0f; UINT giRareHistory = 96, giRareAtrous = 6;   // a sample is rare above K times the mean of its 5 x 5 neighbours (the two brightest left out); most frames averaged; filter iterations at half resolution
+    bool giRareOwn = true;              // with denoise: the same for this file's own denoiser, whose input is the half-resolution trace (rt_gi.hlsl). F4RHI_GI_RARE
+    UINT giRareOwnHistory = 24;         // most frames averaged there: the filter does most of the smoothing, and with 96 a lamp switched off was still 5 % there after 128 frames (rt_test, the radiance cache's last check)
+    float giRareOwnK = 4.0f;            // giRareK for that denoiser
+    float giRareK = 2.0f; UINT giRareHistory = 24, giRareAtrous = 6;   // a sample is rare above K times the mean of its 5 x 5 neighbours (the two brightest left out). Under Ray Reconstruction the higher it is, the more single samples the model draws as white specks (a sunlit room, West Everett Estates: 0.2 a picture at 2, 1.2 at 4; CHANGES.md 3.10); most frames averaged (96 was no calmer, and bounced light took 4 s to follow a lamp); filter iterations at half resolution
     float giHalfSplitK = 2.0f; UINT giHalfSplitRank = 0, giHalfSplitWhere = 0;   // the neighbour the cut is measured by, counted from the brightest (0: the brightest; 3 or 4: about the median, which a second bright sample next door does not move)
     UINT shadowHistory = 24, giHistory = 48;      // most frames accumulated
     UINT shadowAtrous = 3, giAtrous = 4;          // filter iterations (steps 1, 2, 4, ...)
@@ -174,6 +192,7 @@ public:
     // Custom then runs any compute shader written against rt_common.hlsli: srv[0..5] are t8..t13, uav[0..2] are u0..u2
     // (the caller sees to their states), a and b reach the shader as p_a and p_b. gameTextures false leaves t5..t7 unbound.
     void Bind(ID3D12GraphicsCommandList4* list, const Frame& frame);
+    D3D12_GPU_VIRTUAL_ADDRESS LampNear(D3D12_GPU_VIRTUAL_ADDRESS lights) const;   // Frame::lampNear for a list of lamps Bind was given this frame (any other: no walls known)
     void Custom(ID3D12GraphicsCommandList4* list, ID3D12PipelineState* pso, const char* name, UINT w, UINT h, ID3D12Resource* const srv[6], ID3D12Resource* const uav[3], UINT a, UINT b, bool gameTextures, ID3D12Resource* uav3 = nullptr, UINT c = 0);
     ID3D12RootSignature* RootSignature() const { return root_.Get(); }
     void Restore(ID3D12GraphicsCommandList4* list);   // the heap, root signature and scene bindings of Bind again, after somebody else's were set (nothing else changes)
@@ -221,10 +240,13 @@ public:
 
 private:
     struct Tex { Microsoft::WRL::ComPtr<ID3D12Resource> r; D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON; };
-    enum { kPasses = 48, kSrvs = 10, kUavs = 4, kSlots = kSrvs + kUavs, kPipelines = 13 };
+    enum { kPasses = 48, kSrvs = 10, kUavs = 4, kSlots = kSrvs + kUavs, kPipelines = 14 };
     bool LsNeed(Tex& t, UINT w, UINT h, DXGI_FORMAT f);
     bool MakeTex(Tex& t, UINT w, UINT h, DXGI_FORMAT f);
-    bool OwnTextures(UINT scale);       // the own denoiser's history, moments and second filter texture of a signal (1 shadows, 2 indirect light), made the first time it runs
+    void LampWalls(ID3D12GraphicsCommandList4* list);
+    enum { kNearLists = 4, kNearLamps = 1024, kNearBytes = 1024 * 33 * 4 };   // rt_common.hlsli LAMP_NEAR_LAMPS, LAMP_NEAR; one more list knows of no wall
+    struct NearList { D3D12_GPU_VIRTUAL_ADDRESS lights = 0; UINT64 frame = 0; } nearList_[kNearLists]; int nearAt_ = 0;
+    bool OwnTextures(UINT scale); bool RareTextures();       // the own denoiser's history, moments and second filter texture of a signal (1 shadows, 2 indirect light), made the first time it runs
     void Use(ID3D12GraphicsCommandList4* list, Tex& t, D3D12_RESOURCE_STATES s);
     void Tables(ID3D12GraphicsCommandList4* list, ID3D12Resource* const srv[kSrvs], ID3D12Resource* const uav[kUavs]);
     void Dispatch(ID3D12GraphicsCommandList4* list, int pipeline, const char* name, UINT w, UINT h,
@@ -235,8 +257,9 @@ private:
     Microsoft::WRL::ComPtr<ID3D12RootSignature> root_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> pso_[kPipelines];
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap_;
-    Microsoft::WRL::ComPtr<ID3D12Resource> cb_, dummy_, blueUpload_, noCache_;   // noCache_: what u8 is bound to when a frame has no radiance cache
+    Microsoft::WRL::ComPtr<ID3D12Resource> cb_, dummy_, blueUpload_, noCache_, lampNear_;   // noCache_: what u8 is bound to when a frame has no radiance cache
     Tex blue_, geo_[2], geoHalf_[2], shRaw_, shHist_[2], shMom_[2], shFilt_[2], giRaw_, giHist_[2], giMom_[2], giFilt_[2], giFull_, giPrev_, giRawFull_;   // giRawFull_: made on first use (Settings::giFull)
+    Tex giSplit_, rareRaw_, rareHist_[2], rareMom_[2], rareFilt_[2];   // Settings::giRareOwn: made on first use
     Tex lsRaw_, lsHalf_, lsSig_, lsRes_[2], lsUd_, lsUs_, lsAccD_[2], lsAccS_[2], lsHistD_[2], lsMomD_[2], lsFiltD_[2], lsHistS_[2], lsMomS_[2], lsFiltS_[2], lsOutD_, lsOutS_, lsShare_[2];
     Tex lsCen_; Microsoft::WRL::ComPtr<ID3D12Resource> lsCenRead_; UINT lsCenPitch_ = 0; bool lsCenAsked_ = false;
     bool lsReset_ = true, lsHookRaw_ = false; UINT lsHeldAt_ = ~0u - 1 /* the frame lsShare_ last took the raw estimates (Lights: hold) */, lsLast_ = ~0u, geoCur_ = 0, prepFrame_ = 0, lsW_ = 0, lsH_ = 0; UINT64 lsBytes_ = 0;
@@ -245,6 +268,7 @@ private:
     UINT w_ = 0, h_ = 0, hw_ = 0, hh_ = 0, rw_ = 0, rh_ = 0, rhw_ = 0, rhh_ = 0, inc_ = 0, maxTex_ = 0, pass_ = 0, cbSlot_ = 0, cur_ = 0;
     bool reset_ = true, blueSent_ = false, nrdBegun_ = false; UINT nrdRan_ = 0;
     DXGI_FORMAT extAFormat_ = DXGI_FORMAT_UNKNOWN; Tex* inMotionSlot_ = nullptr;   // Lights(): the view format of t_a when it is a game texture; a texture of the passes in the motion vectors' slot
+    UINT rareAt_ = ~1u;                 // as ownAt_, for the rare light beside the own denoiser
     UINT ownAt_[2] = { ~1u, ~1u };      // the frame (cur_) the own denoiser last ran in, [0] shadows, [1] indirect light: after a gap its history is of another time and is not used
     UINT64 bytes_ = 0;
     Frame frame_;

@@ -19,8 +19,10 @@ ray goes on instead:
 | Reflections | as `F4RHI_RTREFLECT` says (off by default) | one ray a pixel on glossy surfaces, hits lit by paths as well |
 
 At each surface a path collects the surface's own glow, the sun and one lamp drawn by weight, each with a shadow ray, and
-goes on in a cosine-distributed direction. From bounce 3 a path that can bring little more ends by chance and the others
-count for it (Russian roulette), so the mean stays right. A ray that leaves the scene takes the game's ambient. The bounced
+goes on in a cosine-distributed direction. A path that can bring little more ends by chance and the others count for it
+(Russian roulette), so the mean stays right. Since 2026-12-30 this holds for bounce 2 of the bounced light as well
+(`F4RHI_PATH_GO`, 3): it is traced with three times the chance of the hit's own colour, at least one in four. Reflected paths
+always make it. A ray that leaves the scene takes the game's ambient. The bounced
 light does not depend on what the camera sees and follows a lamp switched on or off at once, but for the averaging of
 rare samples (section 3).
 
@@ -83,7 +85,24 @@ tenths of a millisecond.
 Without Ray Reconstruction (`F4RHI_DLSS_RR=0`) the bounced light is traced on a half grid: Vault 88 goes from 6.0 to
 8.8 ms, Vault 111 from 6.0 to 10.3 ms.
 
-GPU time of the indirect pass alone, offline at 3840 x 2160, for 1 and 8 bounces: two rooms 1.16 and 1.54 ms, an interior with 64
+The table is from 2026-12-29. Faster since 2026-12-30, median frame time in the same kind of view, one run each, the build before
+against the one after:
+
+| View, path tracing, DLSS Quality with Ray Reconstruction | Before | After |
+|---|---|---|
+| Diamond City | 22.5 ms | 18.0 ms |
+| Concord museum | 20.9 ms | 14.4 ms |
+| Sanctuary, noon | 12.8 ms | 11.4 ms |
+| Cambridge plaza, night | 14.7 ms | 12.4 ms |
+
+- An earlier run of the build before had 22.3, 19.9, 11.9 and 14.3 ms, so differences under about 1 ms are not certain.
+- Most of it is the second bounce traced by chance (`F4RHI_PATH_GO`: 2.9 ms in Diamond City, 2.1 in the museum, 0.9 at West Everett)
+  and the top-level structure built for quick rays (`F4RHI_TOPLEVEL`).
+- The trace shaders without what path tracing never uses (`F4RHI_LEANTRACE`) bring 0.15 to 0.2 ms, in Diamond City nothing.
+- One path a pixel in place of two would save 1.0 to 1.9 ms more. It was left at two: fine detail on a dim lamp-lit wall in
+  Diamond City then changes twice as much between pictures (2.0 % against 0.9 %).
+
+GPU time of the indirect pass alone, offline at 3840 x 2160, for 1 and 8 bounces (before that): two rooms 1.16 and 1.54 ms, an interior with 64
 lamps 1.31 and 2.65 ms, a street 1.75 and 3.36 ms.
 
 ## 5. What was checked
@@ -91,6 +110,7 @@ lamps 1.31 and 2.65 ms, a street 1.75 and 3.36 ms.
 - **Against theory:** in a closed box that gives off 0.2 and reflects 0.8, n bounces must give 1 - 0.8^n. They do, for 1 to 32.
 - **Against a reference:** two rooms joined by a doorway, 1 to 8 bounces, compared with a separate path tracer that shares no
   code with this one: mean light 0.9995 to 1.0006 of it, with ReSTIR 0.9885 to 0.9988.
+- **The second bounce by chance:** with most second bounces left out the mean light is 1.0000 to 1.0001 of that with all of them.
 - **No leaks:** with the door shut the sealed room gets exactly nothing. With the lamp off the raw trace is dark in the next frame.
 - **In the game:** the six views above, at rest and after sudden turns; three of them also with a slow turn. No invalid
   numbers in the dumped pictures. Vault 111 gains most (floor, pods and tanks reflect); the Dugout Inn looks almost the same as Standard.
@@ -103,6 +123,8 @@ Not checked: long sessions, combat, weather, cards other than the RTX 4090, FSR 
 | Switch | Values | Meaning |
 |---|---|---|
 | `F4RHI_PATH_BOUNCES` | 1 to 32 | Most bounces of a path, whatever the step says; 1 is no path tracing |
+| `F4RHI_PATH_GO` | 0 to 100 | The second bounce's chance is this times the hit's colour, at least 1/4 (3); 0: always traced |
+| `F4RHI_LEANTRACE` | 0 / 1 | 0: the full builds of the two trace shaders in place of the ones built for path tracing alone (`RT_LEAN`); the same picture |
 | `F4RHI_PATH_REFLECT` | 0 / 1 | 0: path tracing leaves the reflections as `F4RHI_RTREFLECT` says |
 | `F4RHI_PATH_GAIN` | 0 to 4 | Factor on the light of the second and later bounces (1); read once at the start |
 | `F4RHI_RTREFLECT_RARE` | 0 / 1 | 0: rare bright reflection samples stay as they are |

@@ -32,7 +32,11 @@ float3 SunTint(float3 light, float share, float3 d)
     return lerp(light, sky * (Luma(light) / ls), saturate(g_bounceGrey) * saturate(share));
 }
 
+#ifdef RT_LEAN
+bool PathsOn() { return true; }
+#else
 bool PathsOn() { return g_pathBounces > 1; }
+#endif
 
 // Random numbers of bounce b (2, 3, ...): an independent hash, whatever the first ray uses (blue noise says nothing about a
 // surface two hits away). They depend on px and k alone: ReSTIR lights a kept sample again from its seed.
@@ -46,9 +50,13 @@ float3 PathLight(uint2 px, uint k, float3 at, float3 n, float3 first)
     float3 sum = 0, through = 1, o = at + n * g_rayBias;
     for (uint b = 2; b <= g_pathBounces; ++b) {
         // Russian roulette: a path that can bring little more ends here with a chance, and one that goes on counts for those
-        // that did not, so the mean stays right. Bounce 2 is always traced (it carries most of what a single bounce lacks).
-        if (b > 2) {
-            float3 left = through * first; float go = clamp(max(left.r, max(left.g, left.b)), 0.1, 0.95);
+        // that did not, so the mean stays right. Bounce 2 was always traced at first, and was then a third of the whole trace's time,
+        // most of it for hits on dark surfaces, which send back next to nothing of what it finds. With g_pathGo it is traced with
+        // g_pathGo times the chance of the hit's own colour, but no less than one in four: the same light and as calm a picture under
+        // Ray Reconstruction, 2.9 ms less of 20.5 in Diamond City, 2.1 of 16.9 in Concord's museum. The reflections do without
+        // (rt_reflect.cpp): a mirror shows its noise.
+        if (b > 2 || g_pathGo > 0) {
+            float3 left = through * first; float go = max(left.r, max(left.g, left.b)); go = b > 2 ? clamp(go, 0.1, 0.95) : clamp(go * g_pathGo, 0.25, 1);
             if (PathRand(px, k, b, 0) >= go) break;
             through /= go;
         }

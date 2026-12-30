@@ -40,7 +40,7 @@ cbuffer RtCb : register(b0)
     float  g_lsSpatialRadius; uint g_lsMaxM;       float g_lsSnap;      float g_lsBodySize;
     float  g_pad1;          float g_contactLen; float g_contactReach; float g_pad2;   // g_pad1: free (rt_test.hlsl: its stand-in bump amount). RT_FLAG_CONTACT: the march's length in units (0: 1.25 x the ray's start offset at the pixel) and how far from the camera pixels get one. g_pad2: free
     // spatial reuse: how far a neighbour may be, in pixels; most frames a reservoir counts for; a denoised share above 1 - snap is 1; the source radius the player's own body is shadowed with (0: as everything else)
-    uint   g_pathBounces;   float g_pathGain;  float g_pad3; float g_pad4;   // path tracing (rt_path.hlsli): the most bounces a path makes (0, 1: off, one bounce and its stand-ins); a look control: times the light of bounces 2 and up (1: as traced)
+    uint   g_pathBounces;   float g_pathGain;  float g_pathGo; float g_pad4;   // path tracing (rt_path.hlsli): the most bounces a path makes (0, 1: off, one bounce and its stand-ins); a look control: times the light of bounces 2 and up (1: as traced); g_pathGo: the second bounce's chance is this times the hit's colour (0: always traced)
 };
 cbuffer PassCb : register(b1) { uint p_a, p_b, p_c, p_d; }   // per dispatch; meaning in each shader
 
@@ -69,7 +69,18 @@ cbuffer PassCb : register(b1) { uint p_a, p_b, p_c, p_d; }   // per dispatch; me
 #define RT_FLAG_WHITE_NOISE 0x400u    // random numbers are an independent hash a pixel, a frame and a dimension instead of blue noise shared across the screen (DLSS Ray Reconstruction wants uncorrelated samples: docs\port\dlss_rr.md)
 #define RT_FLAG_TRANSMIT  0x10000u // thin things (RT_INST_THIN: leaves, cloth, shades) let a tinted share of the light through instead of stopping it (docs\port\rt_transmission.md)
 #define RT_FLAG_TRANSMIT_DEBUG 0x20000u // light that came through a thin layer is returned magenta
+#define RT_FLAG_LAMPWALLS 0x100000u // F4RHI_LAMPWALLS: a wall or ceiling in the stretch before a lamp that its shadow rays leave out (its own bulb and shade) stops them after all (LampWallAt)
+#define RT_FLAG_LAMPWALLS_GI 0x400000u // LAMPWALLS at the hits of the indirect light too
 #define RT_FLAG_CONTACT   0x80000u // F4RHI_CONTACTSHADOWS: a short march through the depth buffer toward the light covers the stretch a shadow ray's start offset skips (ContactShadow)
+
+// RT_LEAN: the build of a tracing shader the game uses with path tracing on (Settings::lean). What such a frame never asks for is
+// known not to be asked for, and the compiler leaves its code out: the light cache, last frame's picture and light at a hit, thin
+// things that let light through, a ray to every lamp, distances for NRD. The picture is the same; code that is there costs time even
+// if it never runs (a second search for walls near lamps, switched off, made the indirect trace 12 % slower).
+#ifdef RT_LEAN
+#define RT_LEAN_OFF (RT_FLAG_FEEDBACK | RT_FLAG_LIT | 0x800u | RT_FLAG_ALL_LIGHTS | RT_FLAG_OCCLUDER_DIST | RT_FLAG_TRANSMIT | RT_FLAG_TRANSMIT_DEBUG)   // 0x800: RT_FLAG_CACHE (rt_cache.hlsli)
+#define g_flags (g_flags & ~RT_LEAN_OFF)
+#endif
 
 // Instance masks (D3D12_RAYTRACING_INSTANCE_DESC::InstanceMask). Shadow rays take OPAQUE|CUTOUT|GLASS, indirect and
 // occlusion rays OPAQUE|CUTOUT. Nothing traces PARTICLE today; the bit keeps them tellable if they ever enter the scene.
@@ -114,6 +125,7 @@ struct RtInstance {
 #define RT_LIGHT_SPOT  1u   // a cone around axis: min(1, sat(1 - (1 - c) / (1 - cosOuter))^exponent), c = cosine to the axis (the game's)
 #define RT_LIGHT_HEMI  2u   // only the half space axis points into
 #define RT_LIGHT_FLAT  4u   // no N.L (the game's attenuation-only lights)
+#define RT_LIGHT_GOBO 0x80000000u // rt_lights: the lamp throws a picture (the game's projected textures: a fan's blades, a fire barrel's mesh, water ripples). `exponent` is the index of its record in g_lights, which holds the light's own exponent (rt_lights.hlsl Gobo)
 #define RT_LIGHT_NOSHADOW 8u // no shadow ray (as the game draws its unshadowed lights)
 #define RT_LIGHT_SPECULAR 16u // rt_lights: the light casts specular (the game's technique bit 0x200)
 #define RT_LIGHT_NOROUGH  32u // rt_lights: Lambert diffuse and no rim (0x4000)
@@ -136,6 +148,12 @@ StructuredBuffer<uint>          g_triAttr   : register(t2);
 StructuredBuffer<RtLight>       g_lights    : register(t3);
 #define RT_GRID_UINTS (1u << 20)   // hitch-s1d: the grid buffer's size in every program that makes one (f4rhi.cpp kRtGridUints): no offset read from it may lead past it
 StructuredBuffer<uint>          g_lightGrid : register(t14);  // cells + 1 offsets (from the buffer's start), then light indices cell by cell (rtp::BuildLightGrid)
+// The walls close to each lamp of g_lights (rt_lights.hlsl walls, once a frame for each list of lamps): LAMP_NEAR numbers a lamp, how
+// many there are, then for each its normal, toward the lamp, and how far off it is.
+#define LAMP_NEAR_WALLS 8u
+#define LAMP_NEAR (1u + 4u * LAMP_NEAR_WALLS)
+#define LAMP_NEAR_LAMPS 1024u
+RWStructuredBuffer<uint>        g_lampNear  : register(u9);
 Texture2D<float>  t_blue   : register(t4);   // 64 x 64 blue noise
 Texture2D<float>  t_depth  : register(t5);
 Texture2D<float2> t_normal : register(t6);
@@ -388,10 +406,36 @@ float3 LightAt(RtLight l, float3 at, float3 n, out float3 to, out float dist)
     }
     return l.color * (att * nl);
 }
-float3 LightShadow(RtLight l, float3 from, float3 to, float dist)
+// ---- walls and ceilings close to a lamp (RT_FLAG_LAMPWALLS) ----
+// A shadow ray toward a lamp stops short of it, by up to 64 units (rt_lights.hlsl LampStop), so that the bulb's own glass and
+// shade do not put the lamp out. A wall lamp hangs a hand's breadth from its wall and a ceiling fan's lamp from its ceiling:
+// nothing within that stretch counted, so they shone through the wall into the next room and through the roof outside.
+// The walls within it are known beforehand (g_lampNear). From behind one of them the ray to the lamp crosses the wall's plane at a
+// place that can be worked out, and whether the wall is there (or a door, or its end) a ray a few units long tells. Nearly no
+// pixel is behind one, and the lamp's own shade is never asked about.
+// The stretch x..y of the ray to look at, within t0..t1; nothing to look at: y <= x.
+float2 LampWallAt(uint light, float3 from, float3 lamp, float3 dir, float t0, float t1)
+{
+    float2 at = float2(t1, t0); if (light >= LAMP_NEAR_LAMPS) return at;
+    const uint first = light * LAMP_NEAR, n = min(g_lampNear[first], LAMP_NEAR_WALLS); const float3 v = from - lamp;
+    [loop] for (uint i = 0; i < n; ++i) {
+        const uint w = first + 1 + 4 * i; const float3 normal = float3(asfloat(g_lampNear[w]), asfloat(g_lampNear[w + 1]), asfloat(g_lampNear[w + 2]));
+        const float behind = -dot(v, normal) - asfloat(g_lampNear[w + 3]), c = dot(dir, normal); if (behind < 1 || c <= 0) continue;
+        const float t = behind / c, e = 1.5 / max(c, 0.1); at = float2(min(at.x, max(t - e, t0)), max(at.y, min(t + e, t1)));
+    }
+    return at;
+}
+float3 LightShadow(RtLight l, float3 from, float3 to, float dist, uint light)   // light: its place in g_lights
 {
     if (l.flags & RT_LIGHT_NOSHADOW) return 1;
-    return Visibility(from, to, 0, max(dist - min(16, 0.25 * dist), 0));   // stops short of the lamp the light sits in
+    const float stop = max(dist - min(16, 0.25 * dist), 0);   // stops short of the lamp the light sits in
+    float2 at = float2(0, stop); const float2 wall = (g_flags & RT_FLAG_LAMPWALLS_GI) ? LampWallAt(light, from, l.pos, to, stop, dist - 1) : 0; float3 v = 1;
+    [loop] for (uint k = 0; k < 2; ++k) {   // (one call in the code for both rays: a second copy of it made the whole indirect trace 12 % slower, run or not)
+        const float3 s = Visibility(from, to, at.x, at.y); if (!any(s > 0)) return 0;
+        if (!k) v = s; if (wall.y <= wall.x) break;
+        at = wall;
+    }
+    return v;
 }
 // The local lights' light at a hit with ONE shadow ray, whatever the number of lights: the candidates are the lights
 // of the hit's grid cell (those whose sphere reaches it); up to 8 of them (one from each of 8 equal stretches of the
@@ -412,7 +456,7 @@ float3 LocalLights(float3 at, float3 n, float3 from, float u0, float u1, bool al
     float3 to; float dist;
     if (all) {
         float3 sum = 0;
-        for (uint j = 0; j < count; ++j) { RtLight l = g_lights[grid ? min(g_lightGrid[first + j], g_lightCount - 1) : j]; float3 c = LightAt(l, at, n, to, dist); if (any(c > 0)) sum += c * LightShadow(l, from, to, dist); }
+        for (uint j = 0; j < count; ++j) { const uint i = grid ? min(g_lightGrid[first + j], g_lightCount - 1) : j; RtLight l = g_lights[i]; float3 c = LightAt(l, at, n, to, dist); if (any(c > 0)) sum += c * LightShadow(l, from, to, dist, i); }
         return sum;
     }
     const uint kTake = 8; uint m = min(count, kTake); float step = float(count) / m;
@@ -430,7 +474,7 @@ float3 LocalLights(float3 at, float3 n, float3 from, float u0, float u1, bool al
     float run = 0, p = 0; uint pick = 0;
     for (uint j2 = 0; j2 < m; ++j2) { if (w[j2] <= 0) continue; pick = j2; p = (1 - g_lightEven) * w[j2] / wSum + g_lightEven / live; run += p; if (run > u1) break; }
     RtLight l = g_lights[cand[pick]]; float3 c = LightAt(l, at, n, to, dist);
-    return c * (step / p) * LightShadow(l, from, to, dist);
+    return c * (step / p) * LightShadow(l, from, to, dist, cand[pick]);
 }
 // ---- contact shadows (RT_FLAG_CONTACT) ---------------------------------------------------------------------------------
 // A shadow ray starts Bias(dist) off the surface, so what stands nearer than that casts nothing: a collar on a neck, a

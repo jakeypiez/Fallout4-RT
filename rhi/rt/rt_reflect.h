@@ -33,6 +33,7 @@ struct ReflectFrame {
     UINT waterTriangles = 0;              // at most kWaterTriangles are taken; 0: no water this frame (the water pass is not run)
 };
 struct ReflectSettings {
+    bool lean = true;                   // Settings::lean, for the reflections' trace
     UINT  ratio = 2;                // 2: one ray for every 2 x 2 pixels (half resolution); 1: every pixel; 4: one for every 4 x 4 (read at Init)
     float glossMin = 0.3f;          // surfaces below this gloss (target 30 x) are not traced: the game's cube map stays. 0.3 is where the game's own cube-map term starts
     float glossFade = 0.1f;         // the traced result takes over across this much gloss above the threshold
@@ -137,7 +138,7 @@ private:
 
     Microsoft::WRL::ComPtr<ID3D12Device5> device_;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> root_;
-    Microsoft::WRL::ComPtr<ID3D12PipelineState> pso_[5];
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> pso_[6];
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap_;
     Microsoft::WRL::ComPtr<ID3D12Resource> cb_, dummy_, blueUpload_, waterBuf_;
     Tex blue_, raw_, geo_[2], hist_[2], mom_[2], filt_[2], result_, hit_, wraw_, wgeo_, rare_, rareHist_[2], rareMom_[2], rareFilt_[2];

@@ -72,7 +72,7 @@ bool RestirGi::Init(ID3D12Device5* device, UINT width, UINT height, UINT maxMate
     pass[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV; pass[1].NumDescriptors = kUavs; pass[1].BaseShaderRegister = 0; pass[1].OffsetInDescriptorsFromTableStart = kSrvs;
     pass[2].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; pass[2].NumDescriptors = kRes; pass[2].BaseShaderRegister = 15; pass[2].OffsetInDescriptorsFromTableStart = kSrvs + kUavs;
     mat.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; mat.NumDescriptors = maxTex_; mat.BaseShaderRegister = 0; mat.RegisterSpace = 1;
-    D3D12_ROOT_PARAMETER p[12] = {};
+    D3D12_ROOT_PARAMETER p[13] = {};
     p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; p[0].Descriptor.ShaderRegister = 0;
     p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS; p[1].Constants.ShaderRegister = 1; p[1].Constants.Num32BitValues = 4;
     for (int i = 0; i < 4; ++i) { p[2 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; p[2 + i].Descriptor.ShaderRegister = i; }   // t0 scene, t1 instances, t2 triangle attributes, t3 lights
@@ -83,7 +83,8 @@ bool RestirGi::Init(ID3D12Device5* device, UINT width, UINT height, UINT maxMate
     D3D12_STATIC_SAMPLER_DESC s = {}; s.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR; s.AddressU = s.AddressV = s.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP; s.MaxLOD = D3D12_FLOAT32_MAX;
     p[10].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV; p[10].Descriptor.ShaderRegister = 8;   // u8 the radiance cache's table (rt_cache.hlsli; Shade() reads it under RT_FLAG_CACHE)
     p[11].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; p[11].Descriptor.ShaderRegister = 3;   // b3 its constants
-    D3D12_ROOT_SIGNATURE_DESC rd = {}; rd.NumParameters = 12; rd.pParameters = p; rd.NumStaticSamplers = 1; rd.pStaticSamplers = &s;
+    p[12].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV; p[12].Descriptor.ShaderRegister = 9;   // u9 the walls close to the lamps (Frame::lampNear)
+    D3D12_ROOT_SIGNATURE_DESC rd = {}; rd.NumParameters = 13; rd.pParameters = p; rd.NumStaticSamplers = 1; rd.pStaticSamplers = &s;
     ComPtr<ID3DBlob> blob, err;
     if (FAILED(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1_0, &blob, &err)) ||
         FAILED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root_)))) { error_ = "root signature"; return false; }
@@ -153,6 +154,7 @@ void RestirGi::Restore(ID3D12GraphicsCommandList4* list)
     const bool cache = (frame_.c.flags & FLAG_CACHE) != 0;
     list->SetComputeRootUnorderedAccessView(10, cache ? frame_.cache : noCache_->GetGPUVirtualAddress());
     list->SetComputeRootConstantBufferView(11, cache ? frame_.cacheCb : cbReal_);
+    if (frame_.lampNear) list->SetComputeRootUnorderedAccessView(12, frame_.lampNear);
     D3D12_GPU_DESCRIPTOR_HANDLE mat = heap_->GetGPUDescriptorHandleForHeapStart(); mat.ptr += (UINT64)kFrameSets * kPasses * kSlots * inc_;
     list->SetComputeRootDescriptorTable(7, mat);
 }
@@ -210,6 +212,7 @@ void RestirGi::Render(ID3D12GraphicsCommandList4* list, const Frame& frame, cons
     if (reset_) c.flags &= ~(FLAG_FEEDBACK | FLAG_LIT);
     if (!frame_.lit) c.flags &= ~FLAG_LIT;
     if (!frame_.cache || !frame_.cacheCb) c.flags &= ~FLAG_CACHE;
+    if (!frame_.lampNear) c.flags &= ~(FLAG_LAMPWALLS | FLAG_LAMPWALLS_GI);
     if (ratio_ != 2) c.flags &= ~(FLAG_FEEDBACK | FLAG_LIT);   // (Shade() reads last frame's light at half resolution)
     if (!frame_.lights || !frame_.lightGrid) { if (!frame_.lights) c.lightCount = 0; c.gridDim[0] = c.gridDim[1] = c.gridDim[2] = 0; }
     const float jitterPrev[2] = { reset_ ? view.jitter[0] : prevJitter_[0], reset_ ? view.jitter[1] : prevJitter_[1] };

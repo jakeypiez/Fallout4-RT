@@ -238,7 +238,7 @@ static bool ReflectRun12(const rtp::Frame& frame, bool reset)
         if (rfl.water) Log("rt reflections: water on: mirror rays of %.0f units off water within %.0f units, Fresnel x %.2f, at most %.2f of the water's colour replaced", s.waterReach, s.waterMaxDist, s.waterGain, s.waterCap);
     }
     if (reset || rfl.ranAt != g_presentIndex) rfl.pass.ResetHistory();
-    rtp::ReflectFrame f; f.scene = frame; f.scene.lit = nullptr;
+    rtp::ReflectFrame f; f.scene = frame; f.scene.lit = nullptr; f.scene.lampNear = rn.passes.LampNear(frame.lights); rfl.pass.settings.lean = rn.passes.settings.lean;
     rfl.waterNow = 0;
     if (rfl.water) {   // the water the game registered for this frame, in the scene's space (the same PosAdjust the instances were given)
         WaterGather(rn.posAdjustNow, frame.c.cameraPos, rfl.pass.settings.waterMaxDist, rtp::Reflections::kWaterTriangles, rfl.waterTris);
