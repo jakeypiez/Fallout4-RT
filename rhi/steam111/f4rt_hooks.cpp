@@ -5,13 +5,18 @@
 #include <dxgi.h>
 
 void (*g_log)(const char*, ...) = nullptr;
-uintptr_t g_exe = 0;
+ExeBase g_exe;
 HMODULE g_f4rhi = nullptr;
 std::vector<safetyhook::InlineHook> g_inlineHooks;
 std::vector<safetyhook::MidHook> g_midHooks;
 
 bool CheckBytes(size_t rva, const uint8_t* expected, size_t n, const char* name) {
     const uint8_t* p = reinterpret_cast<const uint8_t*>(g_exe + rva);
+    // Another build: its file has the bytes, with the distances inside the instructions as they are there.
+    if (const std::vector<uint8_t>* here = f4ext::Bytes(rva)) {
+        if (here->size() != n) { if (g_log) g_log("SIG MISMATCH for %s: the address file has %zu bytes, not %zu", name, here->size(), n); return false; }
+        expected = here->data();
+    }
     if (memcmp(p, expected, n) != 0) {
         if (g_log) g_log("SIG MISMATCH for %s at RVA 0x%llX (%zu bytes checked)", name, (unsigned long long)rva, n);
         return false;
@@ -102,7 +107,7 @@ static void Mid_SaveLoadDrain(safetyhook::Context&) {
 
 void InstallFallout4Hooks(void (*logFn)(const char*, ...)) {
     g_log = logFn;
-    g_exe = reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr));
+    g_exe.base = reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr));
 
     // Only accept the renderer staged beside the game, even with a custom working directory.
     wchar_t path[MAX_PATH] = {};

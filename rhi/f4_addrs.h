@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "f4_extern_addrs.h"
 
 namespace f4addr {
 
@@ -153,7 +154,7 @@ inline const Table& Get() {
     static const Table t = []() -> Table {
         Table x = {};
         const size_t sz = ExeSize();
-        if (sz == 0x425A000u) {
+        if (f4ext::Get().ok) {
             // Fallout 4 PC Steam 1.11.240.0
             x.version = 111;
             x.rendererDataPtr      = 0x38E13A0;
@@ -247,6 +248,9 @@ inline const Table& Get() {
             x.fnTogglePipboyLight  = 0x0D76930;
             x.fnMaterialRead       = 0x216BF20;
             x.callMaterialRead     = 0x17A95E0;
+            // Another build of it: the addresses (all above 0x10000; the rest are offsets in structures) through its address file
+            static_assert(offsetof(Table, rendererDataPtr) == sizeof(size_t) && sizeof(Table) % sizeof(size_t) == 0, "Table: one int, then size_t only");
+            if (!f4ext::Get().steam) for (size_t* p = &x.rendererDataPtr; p < reinterpret_cast<size_t*>(&x + 1); ++p) if (*p > 0x10000) *p = f4ext::Map(*p);
             return x;
         }
         if (sz > 0x6000000u) {

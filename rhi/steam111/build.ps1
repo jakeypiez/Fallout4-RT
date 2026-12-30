@@ -8,16 +8,16 @@ param(
     [string]$Work = (Join-Path $env:LOCALAPPDATA 'Fallout4-RT\1.11.240'),
     [ValidateRange(1,256)][int]$Jobs = [Math]::Max(1, [Environment]::ProcessorCount - 2),
     [string]$Python = 'python',
-    [switch]$ProxyOnly
+    [switch]$ProxyOnly,
+    [string]$Store = 'Epic',        # another build than Steam's: the name in its address file
+    [string]$AddressLibrary         # ... and the Address Library file, if it is not in the game's Data\F4SE\Plugins
 )
 $ErrorActionPreference = 'Stop'
 $rhi = Split-Path -Parent $PSScriptRoot
 $repo = Split-Path -Parent $rhi
 $Game = (Get-Item -LiteralPath $Game).FullName
 $exe = Join-Path $Game 'Fallout4.exe'
-if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne 'FDCEF37AC1230AF6D0B0050EB2142B139EF3A867B37B9211FB6EDFCC646072F8') {
-    throw 'This build requires the unmodified Fallout4.exe from Steam 1.11.240.0.'
-}
+$steam = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -eq 'FDCEF37AC1230AF6D0B0050EB2142B139EF3A867B37B9211FB6EDFCC646072F8'
 $Work = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Work).TrimEnd('\')
 foreach ($dir in @($Game, $repo)) {
     if (("$Work\").StartsWith("$dir\", [StringComparison]::OrdinalIgnoreCase)) {
@@ -46,6 +46,13 @@ $vars = '"' + $vs + '\VC\Auxiliary\Build\vcvars64.bat" >nul'
 $build = Join-Path $Work 'proxy'
 $dist = Join-Path $Work 'dist'
 New-Item -ItemType Directory -Force -Path $build,$dist | Out-Null
+if (-not $steam) {   # stops here when a single address cannot be confirmed
+    Write-Host "[0/3] Not the Steam 1.11.240.0 executable: making its address file ($Store)"
+    $tool = @('-I', "$repo\devtools\addresses\make_addresses.py", '--exe', $exe, '--store', $Store, '--out', "$dist\f4rt_addresses")
+    if ($AddressLibrary) { $tool += '--lib', $AddressLibrary }
+    & $Python @tool | Out-Host
+    if ($LASTEXITCODE) { throw 'No address file for this executable: see above.' }
+}
 
 Write-Host '[1/3] Building the x64 audio proxy'
 Push-Location -LiteralPath $build

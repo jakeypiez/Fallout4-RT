@@ -12,6 +12,7 @@
 #include <string.h>
 #include <atomic>
 #include <safetyhook.hpp>
+#include "../f4_extern_addrs.h"
 
 // ---- Logging (f4rt_111.log beside Fallout4.exe) ---------------------------------------------------------------------
 static FILE* g_log = nullptr;
@@ -68,29 +69,21 @@ static std::atomic<bool> g_hooksInstalled{ false };
 
 static HRESULT WINAPI Hook_CreateDXGIFactory(REFIID riid, void** ppFactory) {
     if (!g_hooksInstalled.exchange(true)) {
-        PLog("CreateDXGIFactory triggered (post-SteamStub) — installing Fallout 4 1.11.240.0 hooks");
+        PLog("CreateDXGIFactory triggered (post-SteamStub) — installing the hooks");
         InstallFallout4Hooks(PLog);
     }
     return g_dxgiHook.stdcall<HRESULT>(riid, ppFactory);
 }
 
-static bool IsTargetFallout4Process() {
+static bool IsFallout4Process() {
     char exePath[MAX_PATH] = {};
     GetModuleFileNameA(nullptr, exePath, MAX_PATH);
     const char* base = strrchr(exePath, '\\');
     base = base ? base + 1 : exePath;
     if (_stricmp(base, "Fallout4.exe") != 0) return false;
-    const char* mod = reinterpret_cast<const char*>(GetModuleHandleA(nullptr));
-    if (!mod) return false;
-    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(mod);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(mod + dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
-    // Refuse other Steam builds, even if their image sizes happen to match.
-    return nt->FileHeader.Machine == IMAGE_FILE_MACHINE_AMD64 &&
-           nt->FileHeader.TimeDateStamp == 0x6A727FCCu &&
-           nt->OptionalHeader.CheckSum == 0x034C8BF9u &&
-           nt->OptionalHeader.SizeOfImage == 0x425A000u;
+    // The Steam build this port was written for, or one an address file is there for (f4_extern_addrs.h). Any other is
+    // left alone: DllMain says so in the log.
+    return true;
 }
 
 BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID) {
@@ -98,17 +91,19 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID) {
         DisableThreadLibraryCalls(hinst);
         InitializeCriticalSection(&g_logCs);
         EnsureRealX3D();
-        if (IsTargetFallout4Process()) {
-            // The game queries the desktop before creating its window. Keep
-            // Scaleform and the swap chain in physical pixels on scaled displays.
-            const BOOL aware = SetProcessDPIAware();
+        if (IsFallout4Process()) {
             char logPath[MAX_PATH] = {};
             GetModuleFileNameA(hinst, logPath, MAX_PATH);
             char* slash = strrchr(logPath, '\\');
             if (slash) strcpy_s(slash + 1, sizeof(logPath) - (slash + 1 - logPath), "f4rt_111.log");
             else strcpy_s(logPath, "f4rt_111.log");
             g_log = _fsopen(logPath, "w", _SH_DENYNO);
-            PLog("X3DAudio1_7 proxy attached to Fallout4.exe 1.11.240.0 (SizeOfImage=0x425A000)");
+            const f4ext::State& build = f4ext::Get();
+            if (!build.ok) { PLog("Not hooked, the game runs as it is: %s", build.note.c_str()); return TRUE; }
+            // The game queries the desktop before creating its window. Keep
+            // Scaleform and the swap chain in physical pixels on scaled displays.
+            const BOOL aware = SetProcessDPIAware();
+            PLog("X3DAudio1_7 proxy attached to Fallout4.exe %s (addresses: %s)", build.game.c_str(), build.note.c_str());
             PLog("Physical pixels: DPI request %d, process aware %d, desktop %dx%d",
                  aware, IsProcessDPIAware(), GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
             HMODULE dxgi = GetModuleHandleA("dxgi.dll");

@@ -13,7 +13,7 @@ $render = [IO.File]::ReadAllText($rhi.FullName)
 function Require-Match([string]$Data, [string]$Pattern, [string]$Message) {
     if ($Data -notmatch $Pattern) { throw $Message }
 }
-Require-Match $hooks 'proxy attached to Fallout4\.exe 1\.11\.240\.0 ' 'No Steam 1.11.240 proxy startup.'
+Require-Match $hooks 'proxy attached to Fallout4\.exe \S+ 1\.11\.' 'No proxy startup: f4rt_111.log says why.'
 if ($hooks -match 'SIG MISMATCH|: FAILED|ERROR:') { throw 'Proxy error. Inspect f4rt_111.log before playing.' }
 Require-Match $hooks 'IAT hook D3D11CreateDeviceAndSwapChain' 'Missing renderer binding.'
 $count = [regex]::Matches($hooks, '(?:MidHook|Inline)\s+\S+\s+@0x[0-9a-fA-F]+: OK').Count
@@ -23,7 +23,7 @@ Require-Match $render 'mode: native Direct3D 12' 'Native Direct3D 12 is missing.
 Require-Match $render 'shader package [^\r\n]+: 2016 entries,' 'Expected the 2,016-entry shader package.'
 Require-Match $render '6 shaders with ray queries are in use' 'Water ray queries are inactive.'
 Require-Match $render 'ray-traced sun shadows on' 'Ray-traced sun shadows are disabled.'
-Write-Output "Steam 1.11.240.0 | $count hooks | Direct3D 12 | 2016 shaders | RT sun and water"
+Write-Output "$count hooks | Direct3D 12 | 2016 shaders | RT sun and water"
 $rr = [regex]::Matches($render, 'DLSS Ray Reconstruction: [^\r\n]*?\((\d+) frames, (\d+) failed\)')
 if ($rr.Count) {
     $frames = $rr[$rr.Count - 1].Groups[1].Value

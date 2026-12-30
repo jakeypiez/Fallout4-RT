@@ -6,9 +6,20 @@
 #include <string.h>
 #include <vector>
 #include <safetyhook.hpp>
+#include "../f4_extern_addrs.h"
 
 extern void (*g_log)(const char*, ...);
-extern uintptr_t g_exe;
+// The executable's base. `g_exe + <Steam address>` is that place in the running build: address files (f4_extern_addrs.h)
+// are applied here, so the hooks name every place by its Steam address, whichever store the game is from.
+struct ExeBase {
+    uintptr_t base = 0;
+    uintptr_t operator+(size_t steam) const {
+        const size_t here = f4ext::Map(steam);
+        if (!here) FatalAppExitA(0, "Fallout4-RT: an address is missing from the address file. Make the file again, or remove X3DAudio1_7.dll from the game's folder.");
+        return base + here;
+    }
+};
+extern ExeBase g_exe;
 extern HMODULE g_f4rhi;
 extern std::vector<safetyhook::InlineHook> g_inlineHooks;
 extern std::vector<safetyhook::MidHook> g_midHooks;

@@ -8187,9 +8187,11 @@ BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID)
         // Release defaults (options\options.h, docs/port/release_defaults.md): with nothing set, the play configuration.
         // Before anything else reads a switch. g_frameTimeFlags was initialised from the environment before DllMain ran:
         // read again now that F4RHI_FRAMETIME may have been given its play value.
+        char diag[80]; const int diags = f4opt::StartDiagnostics(diag, sizeof diag);
         const bool defaults = f4opt::StartDefaults(); g_frameTimeFlags.store(FrameTimeEnv());
         Log("f4rhi loaded (host target: %d, exeSize=0x%zx)", f4addr::Get().version, f4addr::ExeSize()); Log(defaults ? "defaults: the play configuration is built in (a switch set in the environment or in f4rhi.ini wins; F4RHI_DEFAULTS=0: everything off unless set)"
                                           : "defaults: none (F4RHI_DEFAULTS=0, or F4RHI_MODE names a mode other than native): only what is set is on");
+        if (diags) Log("diagnostics on from f4rhi.ini:%s (the game runs slower; take the lines out to end it)", diag);
         AddVectoredExceptionHandler(1, LogFault); BackgroundHooks(); IntroSkip("at the DLL's load"); joblog::Install();
     }
     return TRUE;
