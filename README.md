@@ -1,6 +1,6 @@
 ![Fallout 4 RT for Steam 1.11.240.0 — Direct3D 12, ray tracing and DLSS](docs/steam111/banner.svg)
 
-**[Download the Windows installer · v0.3.0](https://github.com/jakeypiez/Fallout4-RT/releases/download/v0.3.0/Fallout4-RT-0.3.0-Setup-x64.exe)**  ·  [Release notes and SHA-256](https://github.com/jakeypiez/Fallout4-RT/releases/tag/v0.3.0)  ·  [Test results](docs/steam111/testing.md)
+**[Download the Windows installer · v0.3.1](https://github.com/jakeypiez/Fallout4-RT/releases/download/v0.3.1/Fallout4-RT-0.3.1-Setup-x64.exe)**  ·  [Release notes and SHA-256](https://github.com/jakeypiez/Fallout4-RT/releases/tag/v0.3.1)  ·  [Test results](docs/steam111/testing.md)
 
 Run [theSchizz92’s Fallout4-RT renderer](https://github.com/theSchizz92/Fallout4-RT) with the **Steam 1.11.240.0** executable. Launch Fallout 4 normally through Steam. A small audio proxy forwards audio calls to Windows and connects the renderer at startup. The original executable stays on disk. No downgrade, replacement game executable or F4SE is required.
 
@@ -12,7 +12,7 @@ The renderer adds ray-traced sun and lamp shadows, indirect lighting, sun shafts
 ## Install
 
 1. Run the Steam launcher once to create your preferences. Close Fallout 4 and the launcher.
-2. Download **[Fallout4-RT-0.3.0-Setup-x64.exe](https://github.com/jakeypiez/Fallout4-RT/releases/download/v0.3.0/Fallout4-RT-0.3.0-Setup-x64.exe)**. The installer is unsigned. You can compare its SHA-256 against [the published checksum](https://github.com/jakeypiez/Fallout4-RT/releases/download/v0.3.0/SHA256SUMS.txt).
+2. Download **[Fallout4-RT-0.3.1-Setup-x64.exe](https://github.com/jakeypiez/Fallout4-RT/releases/download/v0.3.1/Fallout4-RT-0.3.1-Setup-x64.exe)**. The installer is unsigned. You can compare its SHA-256 against [the published checksum](https://github.com/jakeypiez/Fallout4-RT/releases/download/v0.3.1/SHA256SUMS.txt).
 3. Confirm the folder containing `Fallout4.exe`, review the included licenses and choose **Install Fallout 4 RT**. Allow a few minutes and at least 1 GB of free space for temporary files. All tools are included. Setup prepares 2,016 shaders from your own game without an internet connection.
 4. Start Fallout 4 through Steam and choose **Play**. Setup uses borderless desktop resolution and a 120 FPS cap. The launcher’s Options screen can reset display settings.
 
@@ -23,6 +23,12 @@ Keep the installer. To uninstall, close the game, run the same file and choose *
 **Existing manual installation?** Setup stops if any destination file already exists. Back up your configuration and follow [manual removal](#manual-removal) before using the installer. Do not overwrite another mod’s loader. Keep generated shaders and game files private.
 
 ### What changed
+
+**0.3.1**
+
+- Lamps no longer shine through roofs and walls. Ceiling fans, fire barrels, caged bulbs and other lamps that throw a pattern now cast ray-traced shadows and keep their pattern. A lamp close to a wall no longer lights the room behind it. [How it works](docs/port/rt_lights.md)
+- Removed the white dots and pale specks that showed on dim surfaces while walking. The game’s floating dust, which stood out against dark walls, is hidden while bounced light is traced. Set the Windows environment variable `F4RHI_DUST=100` to bring it back.
+- Path tracing is faster: 18.0 ms a frame in Diamond City against 22.2 in 0.3.0, and 14.5 against 19.9 in the Concord museum. Standard is about as fast as before. [Measurements](docs/steam111/testing.md#version-031)
 
 **0.3.0**
 

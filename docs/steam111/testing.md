@@ -137,6 +137,38 @@ The cheaper settings lose light on dim metal: a vent in Vault 88 came out 10% da
 
 **Reflections: Lite.** Pictures from before and after the change look the same in four places, and frame times are level. None of these places showed the floor fault, so the fix is confirmed by the offline check only.
 
+### Version 0.3.1
+
+Fixes for light that leaked and for dots seen while moving, and faster path tracing. Same PC and settings, on disposable copies of a save in Diamond City.
+
+**Light through roofs and walls.** Two causes, both fixed: lamps that throw a pattern were drawn by the game without shadows, and a lamp close to a wall lit the room behind it.
+
+- A ceiling fan was set up under a roof with a platform above. Its light no longer reaches the platform, and it still lights its own room. Klaxon and fire barrel patterns still show.
+- Eight places where a lamp lit through a wall no longer do: Pickman Gallery, Saugus Ironworks, Croup Manor, Andrew Station, Layton Towers, Diamond City Security, Shaw High School and Cambridge.
+- [Causes, method and limits](../port/rt_lights.md).
+
+**Dots while moving.** Checked by walking in Diamond City with DLSS off and on Quality.
+
+- DLSS off: white dots on the held rifle and sleeve are gone. Bounced light there restarted from a single ray at every step.
+- DLSS Quality: pale flecks no longer crawl over dim walls. A test build of this fix took the spots on the open walls from 8.7 to 0.9 a picture, counted standing still. The released build uses other settings. While walking, 4.2% of the fine detail on such a wall changes between its pictures, against 4.1% with this averaging switched off.
+- Part of these spots was the game’s own floating dust. It is hidden while bounced light is traced. The Windows environment variable `F4RHI_DUST=100` brings it back.
+- With DLSS off, averaging rare bright samples added about 0.8 ms a frame, and dark rooms lit by one small lamp can look brighter: that light was being lost before.
+
+**Speed.** Median frame time, one run of each version, camera still, no FPS cap, DLSS Quality with Ray Reconstruction at 3024 × 1898:
+
+| View | Path tracing, 0.3.0 | 0.3.1 | Standard, 0.3.0 | 0.3.1 |
+| --- | ---: | ---: | ---: | ---: |
+| Diamond City | 22.2 ms | 18.0 ms | 11.1 ms | 10.7 ms |
+| Concord museum | 19.9 ms | 14.5 ms | 9.6 ms | 8.9 ms |
+| Sanctuary at noon | 11.9 ms | 10.9 ms | 8.3 ms | 8.4 ms |
+| Cambridge at night | 14.2 ms | 12.3 ms | 9.3 ms | 9.0 ms |
+
+Runs differ by up to about 1 ms, so the Standard column and Sanctuary show no certain change. Most of the gain comes from tracing the second bounce only where it can matter. Mean brightness and the change between pictures stayed as they were. [Details](../port/rt_path.md).
+
+**Offline checks.** All pass, with new ones for the patterned lamps, the walls near a lamp, a moving camera and the second bounce.
+
+Long sessions and combat were not tested with this version.
+
 ## Repeat the checks
 
 From the repository root, set `$game` to your installation directory. Run the options test after building.

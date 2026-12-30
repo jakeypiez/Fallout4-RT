@@ -59,7 +59,7 @@ foreach ($name in 'nvngx_dlss.dll','nvngx_dlssd.dll','nvngx_dlssg.dll') {
 }
 Copy-Item -LiteralPath "$PSScriptRoot\..\f4rhi.ini.example" -Destination "$payload\app\f4rhi.ini"
 $terms = @(
-    @('Fallout 4 RT 0.3.0',"$PSScriptRoot\NOTICES.txt"),
+    @('Fallout 4 RT 0.3.1',"$PSScriptRoot\NOTICES.txt"),
     @('NVIDIA RTX SDKs',"$Dlss\LICENSE.txt"),
     @('Microsoft DirectX Shader Compiler',"$stage\dxc\LICENSE-MS.txt"),
     @('Renderer and Steam runtime',"$repo\LICENSE-f4rhi.md"),
@@ -74,7 +74,7 @@ $terms = @(
 $all = foreach ($part in $terms) { '===== ' + $part[0] + ' ====='; [IO.File]::ReadAllText($part[1]); '' }
 [IO.File]::WriteAllLines("$stage\licenses.txt",$all,[Text.Encoding]::UTF8)
 [IO.Compression.ZipFile]::CreateFromDirectory($payload,"$stage\payload.zip")
-$out = "$Work\Fallout4-RT-0.3.0-Setup-x64.exe"
+$out = "$Work\Fallout4-RT-0.3.1-Setup-x64.exe"
 $csc = "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 & "$PSScriptRoot\icon.ps1" -Out "$stage\app.ico"
 & $csc "/win32icon:$stage\app.ico" /nologo /target:winexe /platform:x64 /optimize+ /debug- /utf8output /codepage:65001 "/win32manifest:$PSScriptRoot\app.manifest" "/out:$out" /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll "/resource:$stage\payload.zip,payload" "/resource:$stage\licenses.txt,licenses" "$PSScriptRoot\Setup.cs" "$PSScriptRoot\Window.cs"
